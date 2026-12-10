@@ -17,7 +17,7 @@
 Ubuntu 24.04와 ROS 2 Jazzy가 설치된 PC에서 Git 저장소 루트를 기준으로 실행합니다.
 
 ```bash
-cd ws_cobot_pjt/ws_dsr
+cd ws_dsr
 source /opt/ros/jazzy/setup.bash
 rosdep install -r --from-paths src --ignore-src --rosdistro jazzy -y
 colcon build --symlink-install
@@ -77,6 +77,6 @@ ros2 launch m0609_rg2_bringup bringup.launch.py mode:=virtual
 <details>
 <summary><b>설치 스크립트 경로를 찾을 수 없으면 무엇을 확인하나요?</b></summary>
 
-`ws_cobot_pjt/ws_dsr/`에서 원본 의존성을 설치하고 `colcon build --symlink-install`을 완료하면 `install/setup.bash`가 생성됩니다. [C-1 프로젝트 안내](../../README.md)
+저장소 루트의 `ws_dsr/`에서 원본 의존성을 설치하고 `colcon build --symlink-install`을 완료하면 `install/setup.bash`가 생성됩니다. [C-1 프로젝트 안내](../../README.md)
 
 </details>

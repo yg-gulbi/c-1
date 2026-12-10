@@ -12,7 +12,7 @@
 
 ## 시작
 
-`ws_cobot_pjt/`에서 현재 워크스페이스에 등록된 패키지 파일을 확인할 수 있습니다.
+저장소 루트에서 현재 워크스페이스에 등록된 패키지 파일을 확인할 수 있습니다.
 
 ```bash
 find ws_cobot1/src -name package.xml -print

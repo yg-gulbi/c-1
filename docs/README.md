@@ -39,7 +39,7 @@
 
 | 항목 | 위치 |
 | --- | --- |
-| 파트 기록 및 실행 로그 원칙 | [AGENTS.md](../AGENTS.md) |
+| 파트 기록 및 실행 로그 원칙 | [개발 기록](development-evidence.md) |
 | ROS 2 패키지와 실행 문서 | [ws_cobot1](../ws_cobot1/README.md) |
 
 ## FAQ
