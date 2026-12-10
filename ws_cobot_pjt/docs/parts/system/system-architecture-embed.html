@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>보도블록 포설 시스템 아키텍처 · C-1</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1f2e2a;
+      --muted: #45554d;
+      --green: #245345;
+      --clay: #8c4027;
+      --rule: #cdd5cb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; color: var(--ink); background: #f6f5ed;
+      font: 16px/1.5 "Noto Sans CJK KR", "Malgun Gothic", system-ui, sans-serif;
+      word-break: keep-all; overflow-wrap: anywhere;
+    }
+    main { max-width: 1050px; margin: auto; padding: clamp(16px, 3vw, 38px); }
+    h1, h2, h3, p, figure { margin: 0; }
+    h1 { font-size: clamp(1.6rem, 4vw, 2.65rem); line-height: 1.2; letter-spacing: -.05em; }
+    h2 { font-size: clamp(1.12rem, 2vw, 1.38rem); letter-spacing: -.04em; }
+    .project { color: var(--green); font-size: .8rem; font-weight: 750; margin-bottom: 6px; }
+    .lead { margin: 7px 0 18px; color: var(--muted); }
+    .zone { padding: clamp(10px, 2vw, 17px); border: 1px solid var(--green); background: #e8eee7; }
+    .zone-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 10px; }
+    .zone-head small { color: var(--muted); font-size: .78rem; }
+    .nodes { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: stretch; }
+    .node { min-width: 0; padding: 9px 12px; background: #fffefa; border: 1px solid var(--rule); }
+    .node h3 { color: var(--green); font-size: 1.04rem; letter-spacing: -.03em; }
+    .node p { font-size: .88rem; margin-top: 3px; color: var(--muted); }
+    .arrow { align-self: center; font-weight: bold; color: var(--green); }
+    .vertical { display: none; }
+    .lan { padding: 5px; text-align: center; color: var(--muted); font-size: .85rem; font-weight: 700; }
+    .cell { background: #f6e9dd; border-color: var(--clay); }
+    .cell h2 { color: var(--clay); }
+    .cell p { font-size: .94rem; }
+    .cell .zone-head { margin-bottom: 3px; }
+    code { font: .9em/1.3 "Consolas", "Liberation Mono", monospace; overflow-wrap: anywhere; }
+    section { margin-top: 16px; }
+    table { width: 100%; table-layout: fixed; border-spacing: 0; }
+    th, td { text-align: left; vertical-align: top; padding: 8px clamp(8px, 1.5vw, 15px); }
+    thead th { background: var(--green); color: white; }
+    thead th:first-child { width: 38%; }
+    thead th + th { background: var(--clay); }
+    tbody th { background: #fffefa; font-size: .93rem; font-weight: 650; }
+    tbody td { border-left: 1px solid var(--rule); background: #fcf7ef; }
+    tbody th, tbody td { border-bottom: 1px solid var(--rule); }
+    .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .notes h2 { margin-bottom: 3px; font-size: 1rem; }
+    .notes p, footer { color: var(--muted); font-size: .88rem; }
+    footer { margin-top: 13px; border-top: 1px solid var(--rule); padding-top: 9px; }
+    a { color: var(--green); text-underline-offset: .18em; }
+    a:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+    @media (max-width: 570px) {
+      body { font-size: .92rem; }
+      main { padding: 13px; }
+      .nodes { grid-template-columns: 1fr; gap: 1px; }
+      .node { padding: 6px 9px; }
+      .node h3 { font-size: .96rem; }
+      .node p { margin-top: 0; }
+      .arrow { text-align: center; line-height: 1; }
+      .horizontal { display: none; }
+      .vertical { display: inline; }
+      .notes { grid-template-columns: 1fr; gap: 8px; }
+    }
+    @page { size: A4 portrait; margin: 12mm; }
+    @media print {
+      body { background: white; font-size: 10pt; }
+      main { max-width: none; padding: 0; }
+      h1 { font-size: 21pt; }
+      figure, tr, .notes { break-inside: avoid; }
+      thead th, thead th + th { background: white; color: var(--ink); border-bottom: 2px solid var(--green); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="project">블록레벨 · C-1 설계안</p>
+      <h1>보도블록 포설 시스템 아키텍처</h1>
+      <p class="lead">노트북 한 대가 작업자 명령을 받아 포설·검사를 관리한다. 두산 제어기는 로봇을 움직이고 접촉 힘과 위치를 돌려준다.</p>
+    </header>
+    <figure aria-label="작업 노트북과 외부 로봇 셀의 연결 구조">
+      <div class="zone">
+        <div class="zone-head"><h2>작업 노트북</h2><small>ROS 2 Jazzy · <code>ROS_DOMAIN_ID=10</code></small></div>
+        <div class="nodes">
+          <div class="node"><h3>작업자 화면</h3><code>paving_hmi</code><p>계획 입력 · 상태와 알람 표시</p></div>
+          <span class="arrow" aria-hidden="true"><span class="horizontal">⇄</span><span class="vertical">↕</span></span>
+          <div class="node"><h3>공정 관리</h3><code>paving_task</code><p>작업 순서 · 판정 · 결과 기록</p></div>
+          <span class="arrow" aria-hidden="true"><span class="horizontal">⇄</span><span class="vertical">↕</span></span>
+          <div class="node"><h3>로봇 브링업</h3><code>/dsr01/dsr_controller2</code><p>이동·힘 제어 요청 · 상태 수신</p></div>
+        </div>
+      </div>
+      <p class="lan">↕ 유선 LAN · 로봇 브링업과 두산 제어기</p>
+      <div class="zone cell">
+        <div class="zone-head"><h2>외부 로봇 작업 셀</h2><small>공급 팔레트 · 시공 트레이 · 도구 거치대</small></div>
+        <p><strong>두산 제어기 → M0609</strong> 이동과 접촉 동작을 실행한다. 팔 끝의 <strong>OnRobot RG2</strong>가 블록과 작업 도구를 잡는다.</p>
+      </div>
+    </figure>
+    <section aria-label="명령과 상태 전달">
+      <table aria-label="구성 요소 간 연결 경로와 전달 내용">
+        <thead><tr><th scope="col">연결 경로</th><th scope="col">전달 내용</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">작업자 화면 → 공정 관리</th><td><code>/paving/cmd</code>로 계획, 시작·정지와 알람 처리 선택을 보낸다.</td></tr>
+          <tr><th scope="row">공정 관리 → 작업자 화면</th><td><code>/paving/status</code>로 진행 상태, 검사값, 알람을 JSON 형식으로 보낸다. 설계 주기는 10 Hz다.</td></tr>
+          <tr><th scope="row">공정 관리 ⇄ 로봇 브링업 ⇄ 제어기</th><td>이동·힘 제어 요청을 보내고, 로봇 운전 상태·접촉 힘·툴 위치를 받는다.</td></tr>
+          <tr><th scope="row">로봇 브링업 → 작업자 화면</th><td><code>/dsr01/joint_states</code>로 6축 관절 상태를 표시한다.</td></tr>
+          <tr><th scope="row">YAML → 공정 관리 → SQLite</th><td>지그 좌표·문양·힘 한계를 읽는다. 측정값, 판정, 알람, 작업자 선택과 시간을 저장하고 CSV로 내보낸다.</td></tr>
+          <tr><th scope="row">물리 비상정지 → 제어기 안전 입력</th><td>물리 버튼은 제어기 안전 입력에 연결한다. 화면의 정지 버튼은 소프트웨어로 정지를 요청한다.</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section class="notes" aria-label="시연 범위와 검증 상태">
+      <div><h2>검사 대상</h2><p>시연 계획은 2×3 블록 6장의 인접 줄눈 7곳에서 양쪽 높이 차를 측정한다. 시스템 요구사항(SR)은 3×4 블록 12장의 각 윗면이 기준 높이에서 얼마나 벗어나는지 검사한다.</p></div>
+      <div><h2>실기 확인 항목</h2><p>기존 가상 브링업 기록이 있다. C-1 전체 실기 연동, 정지·복구와 RG2 개폐·폭 피드백은 검증 전이다. RG2 배선은 제어기 입출력 도면과 Modbus TCP 드라이버를 실물과 대조해 확정한다.</p></div>
+    </section>
+    <footer>설계 근거 · <a href="https://app.notion.com/p/432a62bb32db80d78b62f8fc023d4ba7#432a62bb32db80259e03d88137b40bea">팀 시스템 구성도</a> · <a href="https://app.notion.com/p/432a62bb32db81f49b22dba657afca28">시연 마일스톤</a></footer>
+  </main>
+</body>
+</html>
