@@ -34,13 +34,13 @@ DR_init.__dsr__model = ROBOT_MODEL
 # ===================================== 1. 적재대 (잡기) =====================================
 # 1번 칸: 그리퍼를 다문(DO1) 상태로 TP에서 읽은 값 (2026-12-11)
 SLOT1_X, SLOT1_Y = 277.70, 158.91
-# 칸 배치: 1번 기준 Y -120mm, X +55mm, X +55mm & Y -120mm
-SLOT_DX, SLOT_DY = 55.0, -120.0
+# 칸 배치: 1번 기준 Y -120mm, X -55mm, X -55mm & Y -120mm
+SLOT_DX, SLOT_DY = -55.0, -120.0
 SLOTS = [
     (SLOT1_X,           SLOT1_Y),              # 1번
     (SLOT1_X,           SLOT1_Y + SLOT_DY),    # 2번 (Y -120)
-    (SLOT1_X + SLOT_DX, SLOT1_Y),              # 3번 (X +55)
-    (SLOT1_X + SLOT_DX, SLOT1_Y + SLOT_DY),    # 4번 (X +55, Y -120)
+    (SLOT1_X + SLOT_DX, SLOT1_Y),              # 3번 (X -55)
+    (SLOT1_X + SLOT_DX, SLOT1_Y + SLOT_DY),    # 4번 (X -55, Y -120)
 ]
 # 빈 바닥판(블록 0개) 윗면에 다문 그리퍼가 닿는 높이 [mm]
 # !! 1번 칸에서 그리퍼 다물고 읽은 Z 16.99를 '빈 바닥판'으로 가정. 블록 위였다면 실측 후 수정
@@ -95,7 +95,7 @@ SHIFT_DX = 60.0
 PUSH_DOWN_DZ = 30.0
 APPROACH_DZ = 50.0
 
-VEL, ACC = 60, 30
+VEL, ACC = 100, 70
 DOWN_VEL, DOWN_ACC = 20, 10
 
 # ---------- 하강 순응제어 ----------
