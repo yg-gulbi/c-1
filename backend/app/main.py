@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
@@ -47,6 +48,9 @@ class DashNode(Node):
         self.create_subscription(String, P.STATUS_TOPIC, self.on_status, 10)
         self.create_subscription(String, P.CMD_TOPIC, self.on_cmd, 10)
         self.create_subscription(JointState, P.JOINT_TOPIC, self.on_joint, 10)
+        self.create_subscription(String, P.STOCK_TOPIC, self.on_stock,       # 재고 측정 결과
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.stock_meas, self.stock_time, self.stock_seen = None, 0.0, None
         self.lock = threading.Lock()
         self.status, self.status_time, self.joint_time = None, 0.0, 0.0
         self.events = deque(maxlen=300)      # 알람·상태·사용자 선택 이력
@@ -58,6 +62,24 @@ class DashNode(Node):
     # ------------------------------------------------------------------ ROS
     def add_event(self, level, text, by_user=False):
         self.events.append({"t": time.strftime("%H:%M:%S"), "level": level, "text": text, "by_user": by_user})
+
+    def on_stock(self, msg):
+        try:
+            m = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self.lock:
+            self.stock_meas, self.stock_time = m, time.time()
+            key = (m.get("seq"), m.get("state"))
+            if key != self.stock_seen and m.get("seq", 0) > 0:
+                self.stock_seen = key
+                if m.get("state") == "measuring":
+                    self.add_event("INFO", "재고 측정 시작")
+                elif m.get("state") == "done":
+                    txt = " · ".join(f"{i + 1}번 {'실패' if f else f'{c}개'}"
+                                     for i, (c, f) in enumerate(zip(m["counts"], m["failed"])))
+                    self.add_event("WARN" if any(m["failed"]) else "INFO",
+                                   f"재고 측정 결과: {txt} · 합계 {m['total']}개")
 
     def on_joint(self, _):
         self.joint_time = time.time()
@@ -132,7 +154,9 @@ class DashNode(Node):
                     "robot_ok": now - self.joint_time < LINK_TIMEOUT, "status": self.status,
                     "hint": P.STATE_HINT.get(self.status["state"], "") if self.status else "",
                     "alarm_e": P.ALARM_E, "events": list(self.events)[-60:],
-                    "result_time": self.result_time, "has_result": bool(self.last_result)}
+                    "result_time": self.result_time, "has_result": bool(self.last_result),
+                    "stock_meas": self.stock_meas if self.stock_meas and self.stock_meas.get("seq", 0) > 0 else None,
+                    "stock_ok": now - self.stock_time < P.STOCK_LINK_TIMEOUT}
 
     def result_rows(self):
         with self.lock:

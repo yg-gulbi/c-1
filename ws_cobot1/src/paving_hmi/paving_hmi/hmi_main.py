@@ -21,6 +21,7 @@ from collections import deque
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from PyQt5.QtCore import QRectF, Qt, QTimer
@@ -73,6 +74,11 @@ class HmiNode(Node):
         self.create_subscription(String, P.STATUS_TOPIC, self.on_status, 10)
         self.create_subscription(JointState, P.JOINT_TOPIC, self.on_joint, 10)
         self.status, self.status_time = None, 0.0
+        # 재고 측정 노드 (paving_stock) 와 직접 주고받음
+        self.stock_req_pub = self.create_publisher(String, P.STOCK_REQ_TOPIC, 10)
+        self.create_subscription(String, P.STOCK_TOPIC, self.on_stock,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.stock_meas, self.stock_time = None, 0.0
         self.joint_deg, self.joint_time = None, 0.0
         self.guard = Guard(self)          # 사전 차단 감시 (두산 서비스 직접 호출)
         self.dsr_events = []              # ("error", RobotError) / ("disconnect", None)
@@ -92,6 +98,16 @@ class HmiNode(Node):
             self.status_time = time.time()
         except json.JSONDecodeError:
             self.get_logger().error("잘못된 상태 메시지")
+
+    def on_stock(self, msg):
+        try:
+            self.stock_meas = json.loads(msg.data)
+            self.stock_time = time.time()
+        except json.JSONDecodeError:
+            self.get_logger().error("잘못된 재고 측정 메시지")
+
+    def request_stock(self, need):
+        self.stock_req_pub.publish(String(data=json.dumps({"need": need})))
 
     def on_joint(self, msg):
         if len(msg.position) >= 6:
@@ -498,6 +514,10 @@ class MainWindow(QMainWindow):
         gl.addWidget(self.btn_home, 1, 0)
         gl.addWidget(self.btn_gopen, 1, 1)
         gl.addWidget(self.btn_gclose, 1, 2)
+        self.btn_stock = QPushButton("재고 측정")
+        self.btn_stock.setToolTip("로봇이 적재대 기둥을 차례로 눌러 블록 개수를 셉니다 (대기·정지·완료 상태에서만)")
+        self.btn_stock.clicked.connect(self.request_stock)
+        gl.addWidget(self.btn_stock, 2, 0, 1, 3)
         v.addWidget(g4)
         v.addStretch(1)
         for w in (g, g2, g3, g4):
@@ -660,6 +680,16 @@ class MainWindow(QMainWindow):
         return b
 
     # ---------------------------------------------------------------- 동작
+    def request_stock(self):
+        s = self.node.status
+        need = s["stock"]["need"] if s and s.get("plan") else 0
+        self.node.request_stock(need)
+        self.tabs.setCurrentIndex(0)
+        self.log("INFO", "[사용자] 재고 측정 요청" + (f" (필요 {need}개)" if need else ""))
+
+    def stock_alive(self):
+        return time.time() - self.node.stock_time < P.STOCK_LINK_TIMEOUT
+
     def cmd(self, cmd, level, text, **kw):
         g = self.node.guard
         if cmd == "action" and kw.get("name") != "stop" and g.is_fault():
@@ -726,6 +756,7 @@ class MainWindow(QMainWindow):
 
         s = self.node.status if task_ok else None
         self.update_buttons(s)
+        self.update_stock(s)                 # 재고 측정 노드 결과는 작업 노드 없이도 보여 줌
         if not s:
             self.lbl_state.setText("작업 노드 연결 없음")
             self.lbl_state.setStyleSheet("color: white; background: #7f8c8d; border-radius: 8px; padding: 6px;")
@@ -768,7 +799,6 @@ class MainWindow(QMainWindow):
 
         self.update_stages(s)
         self.update_calib(s["calib"])
-        self.update_stock(s)
         self.update_flat(s)
         self.update_place(s)
         self.update_inspect(s)
@@ -795,8 +825,38 @@ class MainWindow(QMainWindow):
             self.lbl_floor.setText("미측정")
             self.lbl_thick.setText("미측정")
 
+    def stock_measured_view(self, s):
+        """재고 측정 노드 결과가 있으면 그것을 적재대 그림 형식으로 바꿔 준다 (없으면 None)."""
+        m = self.node.stock_meas
+        if not m or (m.get("seq", 0) == 0 and m.get("state") != "measuring"):
+            return None
+        need = s["stock"]["need"] if s and s.get("plan") else m.get("need", 0)
+        cur = m.get("current", -1)
+        if self.changed("stock_seq_state", (m.get("seq"), m.get("state"))):
+            if m.get("state") == "measuring":
+                self.log("INFO", "재고 측정 중")
+            elif m.get("state") == "done":
+                txt = " · ".join(f"{i + 1}번 {'실패' if f else f'{c}개'}"
+                                 for i, (c, f) in enumerate(zip(m["counts"], m["failed"])))
+                bad = any(m["failed"]) or (need and m["total"] < need)
+                self.log("WARN" if bad else "INFO", f"재고 측정 결과: {txt} · 합계 {m['total']}개"
+                         + (f" / 필요 {need}개" if need else ""))
+                for i, r in enumerate(m.get("reasons") or []):
+                    if m["failed"][i] and r:
+                        self.log("WARN", f"기둥 {i + 1} 측정 실패: {r}")
+        if self.changed("stock_cur", (m.get("seq"), cur)) and cur >= 0:
+            self.log("INFO", f"기둥 {cur + 1} 측정 중")
+        return {"rows": m.get("rows", 2), "cols": m.get("cols", 2), "counts": m["counts"], "heights": m["heights"],
+                "failed": m["failed"], "current": cur, "need": need, "max_stack": m.get("max_stack", 3),
+                "next": None, "measuring": m.get("state") == "measuring", "source": "재고 측정"}
+
     def update_stock(self, s):
-        st = s["stock"]
+        st = self.stock_measured_view(s) or (s["stock"] if s else None)
+        if st is None:
+            self.stock_view.set_data([], -1, 3)
+            self.lbl_stock.setText("작업 노드·재고 측정 노드 없음")
+            self.lbl_stock.setStyleSheet("color: #7f8c8d;")
+            return
         failed = st.get("failed") or [False] * len(st["counts"])
         self.stock_view.set_data(list(zip(st["counts"], st["heights"], failed)), st["current"],
                                  st.get("max_stack", 3), st.get("next"))
@@ -805,9 +865,18 @@ class MainWindow(QMainWindow):
         if measured:
             short = have < st["need"]
             nf = sum(1 for x in failed if x)
-            self.lbl_stock.setText(f"적재대 블록 {have}개 / 필요 {st['need']}개" + ("  ⚠ 부족" if short else "")
-                                   + (f"  (측정 실패 {nf}개 기둥은 세지 않음)" if nf else ""))
+            src = f"[{st['source']}] " if st.get("source") else ""
+            if st.get("need"):
+                head = f"{src}적재대 블록 {have}개 / 필요 {st['need']}개" + ("  ⚠ 부족" if short else "")
+            else:
+                head = f"{src}적재대 블록 {have}개"
+                short = False
+            self.lbl_stock.setText(head + (f"  (측정 실패 {nf}개 기둥은 세지 않음)" if nf else "")
+                                   + ("  · 측정 중…" if st.get("measuring") else ""))
             self.lbl_stock.setStyleSheet("color: #c0392b;" if short else "color: #1e8449;")
+        elif st.get("measuring"):
+            self.lbl_stock.setText(f"[{st.get('source', '측정')}] 측정 중…")
+            self.lbl_stock.setStyleSheet("color: #1b4f72;")
         else:
             self.lbl_stock.setText(f"필요 블록 {st['need']}개 (측정 전)")
             self.lbl_stock.setStyleSheet("")
@@ -1075,6 +1144,8 @@ class MainWindow(QMainWindow):
             self.btn_home: state in P.MANUAL_STATES,
             self.btn_gopen: state in P.MANUAL_STATES,
             self.btn_gclose: state in P.MANUAL_STATES,
+            self.btn_stock: self.stock_alive() and (self.node.stock_meas or {}).get("state") != "measuring"
+                            and (s is None or state in P.MANUAL_STATES),
             self.sl_speed: bool(s) and state != P.ESTOP,
         }
         if s and s.get("config_error"):                  # E13: 계획·보정·시작 잠금

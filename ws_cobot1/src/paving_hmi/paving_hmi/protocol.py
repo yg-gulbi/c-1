@@ -39,6 +39,9 @@ HMI 는 화면만 담당하고, 실제 로봇 노드든 가상 검증 노드(tas
 CMD_TOPIC = "/paving/cmd"
 STATUS_TOPIC = "/paving/status"
 JOINT_TOPIC = "/dsr01/joint_states"
+STOCK_REQ_TOPIC = "/paving/stock_request"   # 관제 → 재고 측정 노드(paving_stock): {"need": N}
+STOCK_TOPIC = "/paving/stock_count"         # 재고 측정 노드 → 관제: 기둥별 개수·높이·실패 (transient_local, 1초마다)
+STOCK_LINK_TIMEOUT = 3.0                    # 이 시간 동안 소식이 없으면 재고 측정 노드 없음
 
 # 힘 경고선 = 정지선 x 이 비율 (넘으면 경고만, 멈추지 않음). 실물에서 조정
 FORCE_WARN_RATIO = 0.7
