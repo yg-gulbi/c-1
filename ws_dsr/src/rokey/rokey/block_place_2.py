@@ -159,13 +159,21 @@ def main(args=None):
             move(x, y, z, DOWN_VEL, DOWN_ACC)
 
     # ===================================== 4. 벽까지 밀기 (순응제어 + 접촉 감지 정지) =====================================
-    stop_cli = node.create_client(MoveStop, "motion/move_stop")
+    # 컨트롤러 서비스 이름 = <namespace>/dsr_controller2/motion/move_stop (dsr_controller2.cpp svc_prefix_)
+    stop_cli = node.create_client(MoveStop, "dsr_controller2/motion/move_stop")
+    if not stop_cli.wait_for_service(timeout_sec=10.0):
+        log.error("motion/move_stop 서비스를 찾지 못함 -> 벽 접촉 정지가 안 되므로 종료")
+        node.destroy_node()
+        rclpy.shutdown()
+        return
 
     def move_stop():
         req = MoveStop.Request()
         req.stop_mode = DR_QSTOP
         future = stop_cli.call_async(req)
         rclpy.spin_until_future_complete(node, future, timeout_sec=2.0)
+        if not future.done():
+            log.error("move_stop 응답 없음 (정지 안 됐을 수 있음)")
 
     def push_until_wall(axis, sign, label):
         """
