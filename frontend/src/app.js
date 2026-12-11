@@ -45,13 +45,15 @@ function render(d){
    :CELLC.map((c,i)=>[c,CELLT[i]])).map(([c,t])=>`<span style="background:${c};${c=="#566573"?"color:#fff":""}">${t}</span>`).join("");
  }else{$("map").innerHTML='<p class="hint">시공 계획 없음</p>';$("legend").innerHTML="";}
  // 적재 기둥
- const k=s.stock; let ph="";
+ const m=d.stock_meas, k=m?{counts:m.counts,heights:m.heights,failed:m.failed,current:m.current,next:null,
+   need:s.plan?s.stock.need:m.need}:s.stock; let ph="";
  k.counts.forEach((c,i)=>{const f=(k.failed||[])[i];
   ph+=`<div class="pillar ${i==k.current?"cur":""}"><b>기둥 ${i+1}${i===k.next?" ◀ 다음":""}</b><div class="stack">${"<span></span>".repeat(c||0)}</div>
   <div style="color:${f?"#c0392b":c==null?"#7f8c8d":"#17202a"}">${f?"측정 실패":c==null?"측정 전":c+"개 · "+k.heights[i].toFixed(1)+" mm"}</div></div>`;});
  $("pillars").innerHTML=ph;
  const have=k.counts.reduce((a,c)=>a+(c||0),0), meas=k.counts.some(c=>c!=null);
- $("stockinfo").textContent=meas?`적재 ${have}개 / 필요 ${k.need}개${have<k.need?" ⚠ 부족":""}`:`필요 ${k.need}개 (측정 전)`;
+ $("stockinfo").textContent=(m?"[재고 측정] ":"")+(meas?(k.need?`적재 ${have}개 / 필요 ${k.need}개${have<k.need?" ⚠ 부족":""}`:`적재 ${have}개`):`필요 ${k.need}개 (측정 전)`)
+  +(m&&m.state=="measuring"?" · 측정 중…":"")+(m&&m.failed.some(x=>x)?" (측정 실패 기둥은 세지 않음)":"");
  // 알람
  const a=s.alarm||(s.config_error?{code:"CONFIG_INVALID",msg:s.config_error+" → 파일을 고친 뒤 작업 노드를 다시 실행",actions:[]}:null);
  if(a){const e=d.alarm_e[a.code]; let t=`[${e?e+" ":""}${a.code}]`+(a.cell?` ${a.cell}번 칸`:"");

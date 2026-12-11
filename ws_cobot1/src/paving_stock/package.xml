@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>paving_stock</name>
+  <version>0.0.1</version>
+  <description>C-1 적재대 재고 확인: 기둥 윗면을 힘으로 눌러 높이로 블록 개수를 센다 (P1 stock 시제품)</description>
+  <maintainer email="team@example.com">C-1</maintainer>
+  <license>MIT</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>dsr_common2</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
