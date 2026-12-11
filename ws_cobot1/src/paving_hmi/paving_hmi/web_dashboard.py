@@ -196,7 +196,7 @@ const STG=[["#eaecee","#5d6d7e"],["#28b463","#fff"],["#abebc6","#1e8449"],["#e67
 const CELLC=["#eaecee","#f9e79f","#58d68d","#ec7063","#aab7b8"], CELLT=["대기","작업 중","완료","실패","건너뜀"];
 const JC={1:"#58d68d",2:"#ec7063",3:"#d2b4de",4:"#f5cba7",5:"#566573"};
 const AREAS={upper:"위쪽 인도",lower:"아래쪽 인도",both:"양쪽 인도"};
-const ACT={retry:"재시도",skip:"건너뛰기",stop:"정지",remeasure:"보충 후 재측정",repress:"다시 눌러 넣기",replace:"재설치",accept:"그대로 통과",use:"이 값 사용",redo:"다시 측정"};
+const ACT={retry:"재시도",skip:"건너뛰기",stop:"정지",remeasure:"보충 후 재측정",repress:"다시 눌러 넣기",replace:"재설치",accept:"그대로 통과",redo:"재측정",use:"그대로 사용"};
 const $=id=>document.getElementById(id), esc=t=>String(t??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"})[c]);
 let live=false,lastMsg=0,lastRes="";
 function order(rows,cols,na){const o=[];for(let a=0;a<na;a++)for(let r=0;r<rows;r++){const cs=[...Array(cols).keys()];if(r%2)cs.reverse();cs.forEach(c=>o.push(a*rows*cols+r*cols+c));}return o;}
@@ -240,7 +240,7 @@ function render(d){
  const have=k.counts.reduce((a,c)=>a+(c||0),0), meas=k.counts.some(c=>c!=null);
  $("stockinfo").textContent=meas?`적재 ${have}개 / 필요 ${k.need}개${have<k.need?" ⚠ 부족":""}`:`필요 ${k.need}개 (측정 전)`;
  // 알람
- const a=s.alarm;
+ const a=s.alarm||(s.config_error?{code:"CONFIG_INVALID",msg:s.config_error+" → 파일을 고친 뒤 작업 노드를 다시 실행",actions:[]}:null);
  if(a){const e=d.alarm_e[a.code]; let t=`[${e?e+" ":""}${a.code}]`+(a.cell?` ${a.cell}번 칸`:"");
   if(a.value!=null&&a.limit!=null)t+=a.unit=="개"?` · 보유 ${a.value}개 / 필요 ${a.limit}개`:a.unit=="mm"?` · ${a.value>0?"+":""}${a.value} mm (허용 ±${a.limit} mm)`:` · ${a.value} ${a.unit} (한계 ${a.limit} ${a.unit})`;
   $("alarm").className="bad"; $("alarm").innerHTML=`<b>${esc(t)}</b><br>${esc(a.msg)}<br><small>선택지 (HMI 에서 처리): ${(a.actions||[]).map(x=>ACT[x]||x).join(" · ")}</small>`;}

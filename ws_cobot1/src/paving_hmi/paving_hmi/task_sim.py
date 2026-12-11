@@ -13,7 +13,7 @@
   ④ 단차 검사   : 설치한 블록 윗면을 눌러 높이 측정 → 합격 / 불합격 / 측정 실패 / 미설치
 
 일부러 섞는 실패 (fail_rate 로 빈도 조절)
-  PROBE_TIMEOUT, NO_STOCK, GRIP_FAIL, FORCE_OVER, INSERT_FAIL, STEP_FAIL, CALIB_DIFF
+  PROBE_TIMEOUT, NO_STOCK, GRIP_FAIL, FORCE_OVER, INSERT_FAIL, STEP_FAIL, CALIB_INVALID, TARGET_INVALID
 
 파라미터
   speed       : 진행 속도 배율 (기본 1.0). HMI 속도 슬라이더(%)가 여기에 곱해진다
@@ -22,6 +22,7 @@
   stock_start : 처음 적재대에 있는 블록 수 (기본 12, 부족 알람 시험은 10)
   max_stack   : 한 기둥에 쌓을 수 있는 최대 개수 (기본 3)
   heartbeat   : HMI 연결 신호 감시 (기본 true, 끊기면 일시정지 E14)
+  config_error: 설정 파일 오류 흉내 (E13). 문구를 주면 IDLE 에 머물고 계획·보정·시작을 거부
 """
 import json
 import math
@@ -39,6 +40,7 @@ PLACE_LIMIT_N = 30.0      # 블록 누르기 반력 한계
 PROBE_LIMIT_N = 15.0      # 높이 측정 접촉 힘
 PROBE_TIMEOUT_S = 3.0     # 접촉 제한 시간
 CALIB_DIFF_MM = 0.5       # 이전 보정값과 이만큼 넘게 다르면 확인 (E12)
+WORK_X_MM = (200.0, 700.0)   # 가상 작업 영역 (E10 목표 좌표 검사 흉내)
 
 
 class PavingTaskSim(Node):
@@ -51,6 +53,7 @@ class PavingTaskSim(Node):
         self.stock_cols = int(dp("stock_cols", 1).value)
         self.max_stack = int(dp("max_stack", 3).value)
         self.use_heartbeat = bool(dp("heartbeat", True).value)
+        self.config_error = str(dp("config_error", "").value) or None
         self.stock_true = self.fill_stock(int(dp("stock_start", 12).value))
 
         self.pub = self.create_publisher(String, P.STATUS_TOPIC, 10)
@@ -153,6 +156,10 @@ class PavingTaskSim(Node):
                 self.state = P.STOPPED if self.plan and self.calib else P.IDLE
         elif cmd == "control":
             self.control(c.get("command"), c.get("value"))
+        elif self.config_error and cmd in ("plan", "calibrate", "start"):
+            msg = f"[E13 CONFIG_INVALID] {self.config_error} → 파일을 고친 뒤 작업 노드를 다시 실행하세요"
+            self.plan_result = {"accepted": False, "msg": msg, "need": 0}
+            self.get_logger().error(msg)
         elif cmd == "plan" and self.state in (P.IDLE, P.READY, P.DONE, P.STOPPED):
             plan = {k: c.get(k) for k in ("area", "rows", "cols", "pattern", "passes", "flat_force", "tol")}
             plan["area"] = plan["area"] or "upper"
@@ -341,9 +348,9 @@ class PavingTaskSim(Node):
                 diff = abs(new["floor_z"] - self.calib["floor_z"])
                 if diff > CALIB_DIFF_MM:
                     act = yield from self.raise_alarm(
-                        "CALIB_DIFF", f"바닥 기준이 이전 값과 {diff:.2f}mm 다릅니다 "
+                        "CALIB_INVALID", f"바닥 기준이 이전 값과 {diff:.2f}mm 다릅니다 "
                         f"({self.calib['floor_z']:.2f} → {new['floor_z']:.2f}). 맵이 움직였는지 확인",
-                        ["use", "redo"], value=diff, limit=CALIB_DIFF_MM, unit="mm")
+                        ["redo", "use"], value=diff, limit=CALIB_DIFF_MM, unit="mm")
                     if act == "redo":
                         continue
             self.calib = new
@@ -491,6 +498,11 @@ class PavingTaskSim(Node):
             self.counts[slot] -= 1
             self.heights[slot] = round(self.counts[slot] * t, 1)
             self.stock_cur = -1
+            if self.chance(0.02):                       # 이동 전 좌표 검사 실패 (E10): 움직이지 않음
+                x = random.choice([float("nan"), WORK_X_MM[1] + random.uniform(20, 80)])
+                yield from self.raise_alarm(
+                    "TARGET_INVALID", f"{no}번 칸 목표 좌표 이상 (x = {x:.1f} mm, 작업 영역 {WORK_X_MM[0]:.0f}~"
+                    f"{WORK_X_MM[1]:.0f} mm). 이동하지 않았습니다. 계획·보정 값을 확인하세요", [], cell=no)
             self.phase = "이동"
             self.action = f"{no}번 칸: 설치 위치로 이동"
             yield from self.wait(1.0)
@@ -614,7 +626,7 @@ class PavingTaskSim(Node):
             "robot_state": {P.RUNNING: "MOVING", P.CALIB: "MOVING", P.ESTOP: "EMERGENCY_STOP"}.get(
                 self.state, "MOVING" if self.manual else "STANDBY"),
             "speed_pct": self.speed_pct, "gripper_closed": self.gripper_closed,
-            "resume": self.resume_point(),
+            "resume": self.resume_point(), "config_error": self.config_error,
         }, ensure_ascii=False)
         self.pub.publish(msg)
 

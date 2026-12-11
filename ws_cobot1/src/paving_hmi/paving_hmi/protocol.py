@@ -30,7 +30,8 @@ HMI 는 화면만 담당하고, 실제 로봇 노드든 가상 검증 노드(tas
               "value", "limit", "unit"} 또는 null,
     "ok", "fail", "skip", "robot_state",
     "speed_pct": 1~100, "gripper_closed": bool, "plan_result": {"accepted", "msg", "need"} 또는 null,
-    "resume": {"stage", "cell"} 또는 null (정지 후 이어서 할 곳)
+    "resume": {"stage", "cell"} 또는 null (정지 후 이어서 할 곳),
+    "config_error": 문구 또는 null (E13: 설정 파일 오류면 계획·보정·시작을 받지 않음)
   stock 에는 "measured": [bool], "failed": [bool], "measuring": bool 도 있다 (측정 실패 슬롯은 0개로 세지 않음)
   }
 """
@@ -79,12 +80,17 @@ ACTIONS = {
     "retry": "재시도", "skip": "건너뛰기", "stop": "정지",
     "remeasure": "보충 후 재측정", "repress": "다시 눌러 넣기",
     "replace": "재설치", "accept": "그대로 통과",
-    "use": "이 값 사용", "redo": "다시 측정",
+    "redo": "재측정", "use": "그대로 사용",
 }
 
 # 알람 코드 → 팀 예외 목록 번호 (01. 예외·오류 상황 리스트). 확인된 것만 적음
-ALARM_E = {"PROBE_TIMEOUT": "E01", "NO_STOCK": "E02", "INSERT_FAIL": "E05", "ROBOT_FAULT": "E08", "ROBOT_ERROR": "E08", "ROBOT_LINK": "E09",
-           "PLAN_INVALID": "E11", "CALIB_DIFF": "E12", "HMI_LINK": "E14"}
+ALARM_E = {                              # 노션 「01. 예외·오류 상황 리스트」 E01–E15
+    "PROBE_TIMEOUT": "E01", "NO_STOCK": "E02", "GRIP_FAIL": "E03", "FORCE_OVER": "E04",
+    "INSERT_FAIL": "E05", "STEP_FAIL": "E06", "E-STOP": "E07",
+    "ROBOT_FAULT": "E08", "ROBOT_ERROR": "E08", "ROBOT_LINK": "E09",
+    "TARGET_INVALID": "E10", "PLAN_INVALID": "E11", "CALIB_INVALID": "E12", "CONFIG_INVALID": "E13",
+    "HMI_LINK": "E14",
+}
 
 # 운전 상태별 안내 문구 (01. HMI 화면 구성 · SR-U07)
 STATE_HINT = {

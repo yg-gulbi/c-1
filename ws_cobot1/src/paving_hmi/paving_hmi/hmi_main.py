@@ -743,6 +743,14 @@ class MainWindow(QMainWindow):
         fg = "#17202a" if state == P.IDLE else "white"
         self.lbl_state.setStyleSheet(f"color: {fg}; background: {STATE_COLOR.get(state, '#7f8c8d')};"
                                      " border-radius: 8px; padding: 6px;")
+        ce = s.get("config_error")
+        if self.changed("config_error", ce) and ce:
+            self.log("ERROR", f"[E13 CONFIG_INVALID] {ce}")
+            self.popup("config", QMessageBox.Critical, "설정 파일 오류 (E13)",
+                       f"<b>작업 노드 설정 파일 오류</b><br>{ce}<br><br>"
+                       "계획 적용·기준 측정·시작을 받지 않습니다.<br>파일을 고친 뒤 작업 노드를 다시 실행하세요.")
+        elif not ce:
+            self.close_popup("config")
         pr = s.get("plan_result")
         if pr and self.changed("plan_result", json.dumps(pr, sort_keys=True)):
             if pr["accepted"]:
@@ -1069,10 +1077,15 @@ class MainWindow(QMainWindow):
             self.btn_gclose: state in P.MANUAL_STATES,
             self.sl_speed: bool(s) and state != P.ESTOP,
         }
+        if s and s.get("config_error"):                  # E13: 계획·보정·시작 잠금
+            for b in (self.btn_plan, self.btn_calib, self.btn_start):
+                en[b] = False
         for b, e in en.items():
             b.setEnabled(e)
         if not s:
             hint = "작업 노드를 기다리는 중"
+        elif s.get("config_error"):
+            hint = "[E13] 설정 파일 오류: 파일을 고친 뒤 작업 노드를 다시 실행하세요"
         elif not s["plan"]:
             hint = "① 시공 계획을 적용하세요"
         elif not s["calib"]:
