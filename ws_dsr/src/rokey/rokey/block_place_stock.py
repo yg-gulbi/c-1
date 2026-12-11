@@ -313,7 +313,9 @@ def main(args=None):
                 continue
 
             count_f = (top - SLOT_BASE_Z) / BLOCK_H
-            log.info(f"{i + 1}번 칸: 윗면 Z {top:.2f} -> 약 {count_f:.1f}개 (예상 {expect}개)")
+            count_n = max(round(count_f), 0)
+            log.info(f"[재고] 적재대 {i + 1}번 칸: 눌러보니 {count_n}개 있습니다 "
+                     f"({count_n}층, 윗면 Z {top:.2f}, 계산 {count_f:.2f}층, 예상 {expect}개)")
             if count_f < 0.5:
                 log.warn(f"{i + 1}번 칸이 비어 있음 (예상 {expect}개) -> 다음 칸")
                 slot_state["count"][i] = 0
@@ -329,8 +331,9 @@ def main(args=None):
             move(x, y, TRAVEL_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
 
             slot_state["next"] = (i + 1) % n
-            slot_state["count"][i] = max(round(count_f) - 1, 0)    # 잰 개수 기준으로 남은 개수
-            log.info(f"남은 개수: {slot_state['count']} (합계 {sum(slot_state['count'])})")
+            slot_state["count"][i] = max(count_n - 1, 0)           # 잰 개수 기준으로 남은 개수
+            log.info(f"[재고] {i + 1}번 칸에서 {count_n}층 블록을 잡았습니다 -> 이 칸 {slot_state['count'][i]}개 남음 / "
+                     f"전체 남은 개수 {slot_state['count']} (합계 {sum(slot_state['count'])}개)")
             return i + 1
         return None
 
