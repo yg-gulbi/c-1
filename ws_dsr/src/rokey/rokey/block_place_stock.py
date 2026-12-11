@@ -42,11 +42,12 @@ SLOTS = [
     (SLOT1_X + SLOT_DX, SLOT1_Y),              # 3번 (X -55)
     (SLOT1_X + SLOT_DX, SLOT1_Y + SLOT_DY),    # 4번 (X -55, Y -120)
 ]
-# 빈 바닥판(블록 0개) 윗면에 다문 그리퍼가 닿는 높이 [mm]
-# !! 1번 칸에서 그리퍼 다물고 읽은 Z 16.99를 '빈 바닥판'으로 가정. 블록 위였다면 실측 후 수정
-SLOT_BASE_Z = 16.99
 BLOCK_H = 15.0          # 블록 한 층 높이 [mm] (chan 실측 약 14.8)
 MAX_STACK = 3           # 칸당 최대 개수
+# 1번 칸에서 그리퍼 다물고(DO1) 읽은 Z 16.99 = 블록 3개가 쌓인 맨 위 윗면
+# (처음에 '빈 바닥판'으로 잘못 가정 -> 모든 칸을 0개로 계산해서 '모두 비었음'으로 중단됐음)
+SLOT_TOP3_Z = 16.99
+SLOT_BASE_Z = SLOT_TOP3_Z - MAX_STACK * BLOCK_H    # 빈 바닥판 윗면 = 16.99 - 45 = -28.01
 STACK_INIT = [3, 3, 3, 3]   # 시작할 때 칸마다 쌓여 있는 개수 (1~4번 칸) -> 합계 12개
 GRIP_DEPTH = 12.0       # 윗면에서 이만큼 아래에서 잡음 [mm] (블록 15mm 중 위쪽 12mm)
 GRIP_CLEAR = 15.0       # 윗면을 잰 뒤 이만큼 올라가서 그리퍼 벌림 [mm]
@@ -291,7 +292,8 @@ def main(args=None):
             move(x, y, start_z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
         return top, why
 
-    slot_state = {"next": 0, "count": list(STACK_INIT)}     # 칸마다 남은 개수
+    slot_state = {"next": 0, "count": list(STACK_INIT),     # 칸마다 남은 개수
+                  "why": [None] * len(SLOTS)}               # 칸을 뺀 이유
 
     def pick_block():
         """1 -> 2 -> 3 -> 4 순서로 블록이 있는 칸을 찾아 잡는다. 잡은 칸 번호(1부터) 또는 None(전부 빔)."""
@@ -310,6 +312,7 @@ def main(args=None):
             if top is None:
                 log.warn(f"{i + 1}번 칸 측정 실패: {why} -> 이 칸은 빼고 다음 칸")
                 slot_state["count"][i] = 0
+                slot_state["why"][i] = f"측정 실패 ({why})"
                 continue
 
             count_f = (top - SLOT_BASE_Z) / BLOCK_H
@@ -317,8 +320,10 @@ def main(args=None):
             log.info(f"[재고] 적재대 {i + 1}번 칸: 눌러보니 {count_n}개 있습니다 "
                      f"({count_n}층, 윗면 Z {top:.2f}, 계산 {count_f:.2f}층, 예상 {expect}개)")
             if count_f < 0.5:
-                log.warn(f"{i + 1}번 칸이 비어 있음 (예상 {expect}개) -> 다음 칸")
+                log.warn(f"{i + 1}번 칸이 비어 있음 (예상 {expect}개, 윗면 Z {top:.2f}, "
+                         f"바닥판 Z {SLOT_BASE_Z:.2f}) -> 다음 칸")
                 slot_state["count"][i] = 0
+                slot_state["why"][i] = f"0개로 계산 (윗면 Z {top:.2f}, 바닥판 Z {SLOT_BASE_Z:.2f})"
                 continue
             if abs(count_f - expect) > 0.3:
                 log.warn(f"{i + 1}번 칸: 잰 개수 {count_f:.1f}개가 예상 {expect}개와 다름 -> 잰 높이로 잡음")
@@ -463,6 +468,8 @@ def main(args=None):
             slot = pick_block()
             if slot is None:
                 log.error("적재대 4칸이 모두 비었거나 측정 실패 -> 작업 중단")
+                for k, why in enumerate(slot_state["why"]):
+                    log.error(f"  {k + 1}번 칸: {why or '다 가져감'}")
                 break
             log.info(f"{tag}: 적재대 {slot}번 칸에서 잡음")
 
