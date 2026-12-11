@@ -34,6 +34,7 @@ setup(
             'block_place_2 = rokey.block_place_2:main',
             'block_place_3 = rokey.block_place_3:main',
             'block_place_rows = rokey.block_place_rows:main',
+            'block_place_stock = rokey.block_place_stock:main',
         ],
     },
 )

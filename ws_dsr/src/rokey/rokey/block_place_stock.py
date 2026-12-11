@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+적재대 4칸에서 블록을 찾아 잡고 (윗면 누름 측정) -> 4줄 x 3개 = 12개 놓기 + 밀기 (고정 좌표, 비전 없음)
+Doosan M0609 + RG2, ROS2 Jazzy (DSR_ROBOT2)
+
+잡기 (새 방식, chan 브랜치 paving_stock/stock_probe.py 알고리즘에 우리 값):
+  * 적재대 칸 순서 1 -> 2 -> 3 -> 4 -> 1 ... 한 장씩 (모든 칸이 한 층씩 같이 내려감)
+  1) 높은 이동 높이(TRAVEL_Z)로 올라가서 칸 위로 이동, 그리퍼를 90도 돌린 자세(PICK_DRZ)로 바꿈
+  2) 그리퍼를 다물고 순응제어로 천천히(10mm/s) 내려가다 반력이 2N 늘면 멈춤 -> 맨 위 블록 윗면 Z
+     (바닥판 높이에서 닿으면 빈 칸 -> 다음 칸)
+  3) 윗면 위로 살짝 올라가 그리퍼를 벌림 -> 윗면 - GRIP_DEPTH(12mm)까지 내려가 잡기 -> TRAVEL_Z로 상승
+놓기 (기존 block_place_rows.py와 같음): 그리퍼를 원래 자세로 돌려서
+  1~3줄: 놓기 -> -X 밀기 -> (1, 2번) +Y 밀기 / 4줄: block_place_only.py 위치, -X만 밀기
+
+실행:
+  ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=192.168.1.100
+  ros2 run rokey block_place_stock
+"""
+import time
+
+import rclpy
+import DR_init
+
+# ===================================== 0. 로봇 설정 =====================================
+ROBOT_ID = "dsr01"
+ROBOT_MODEL = "m0609"
+
+DR_init.__dsr__id = ROBOT_ID
+DR_init.__dsr__model = ROBOT_MODEL
+
+# ===================================== 1. 적재대 (잡기) =====================================
+# 1번 칸: 그리퍼를 다문(DO1) 상태로 TP에서 읽은 값 (2026-12-11)
+SLOT1_X, SLOT1_Y = 277.70, 158.91
+# 칸 배치: 1번 기준 Y -120mm, X +55mm, X +55mm & Y -120mm
+SLOT_DX, SLOT_DY = 55.0, -120.0
+SLOTS = [
+    (SLOT1_X,           SLOT1_Y),              # 1번
+    (SLOT1_X,           SLOT1_Y + SLOT_DY),    # 2번 (Y -120)
+    (SLOT1_X + SLOT_DX, SLOT1_Y),              # 3번 (X +55)
+    (SLOT1_X + SLOT_DX, SLOT1_Y + SLOT_DY),    # 4번 (X +55, Y -120)
+]
+# 빈 바닥판(블록 0개) 윗면에 다문 그리퍼가 닿는 높이 [mm]
+# !! 1번 칸에서 그리퍼 다물고 읽은 Z 16.99를 '빈 바닥판'으로 가정. 블록 위였다면 실측 후 수정
+SLOT_BASE_Z = 16.99
+BLOCK_H = 15.0          # 블록 한 층 높이 [mm] (chan 실측 약 14.8)
+MAX_STACK = 3           # 칸당 최대 개수
+GRIP_DEPTH = 12.0       # 윗면에서 이만큼 아래에서 잡음 [mm] (블록 15mm 중 위쪽 12mm)
+GRIP_CLEAR = 15.0       # 윗면을 잰 뒤 이만큼 올라가서 그리퍼 벌림 [mm]
+PICK_DRZ = 90.0         # 잡을 때 그리퍼 회전 (놓는 자세 RZ 기준) [deg]
+
+# 기둥(L자) 위로 지나가는 이동 높이: 바닥판 + 기둥 높이 + 여유 (chan: 기둥 170, 여유 30)
+POST_H, SAFE_DZ = 170.0, 30.0
+TRAVEL_Z = SLOT_BASE_Z + POST_H + SAFE_DZ
+
+# 윗면 누름 측정 (chan stock_probe.py 실기 확인 값)
+PROBE_CLEAR_DZ = 15.0   # 최대로 쌓인 윗면보다 이만큼 위에서 측정 하강 시작 [mm]
+PROBE_VEL = 10.0        # 측정 하강 속도 [mm/s]
+PROBE_CONTACT_FORCE = 2.0   # 반력이 이만큼 늘면 닿음 [N]
+PROBE_STIFF_Z = 500.0   # 측정 하강 중 Z 강성 [N/m]
+PROBE_TIMEOUT = 15.0    # 칸 하나 최대 측정 시간 [s]
+PROBE_START_Z = SLOT_BASE_Z + MAX_STACK * BLOCK_H + PROBE_CLEAR_DZ
+PROBE_MIN_Z = SLOT_BASE_Z - 0.4 * BLOCK_H       # 바닥판보다 이만큼 더 내려가면 측정 실패
+
+# ===================================== 2. 놓기 (block_place_rows.py와 같음) =====================================
+PLACE_Z = -45.42                                    # 놓는 높이 (1~3줄)
+
+# 1줄 X (한 줄 안에서는 X 통일). 2, 3줄 = ROW1_X + ROW_DX * (줄-1)
+ROW1_X = 407.99
+# 줄마다 같은 Y와 SHIFT_DY: (Y, SHIFT_DY). SHIFT_DY None 이면 +Y 밀기 안 함
+ROW1 = [
+    (175.14, 40.0),     # 1번 (block_place.py)
+    (150.46, 30.0),     # 2번 (block_place_2.py)
+    (124.32, None),     # 3번 (block_place_3.py, X만 밀기)
+]
+NUM_ROWS = 3
+ROW_DX = 75.0
+
+# ---------- 4줄 (block_place_only.py 기준) ----------
+DO_ROW4 = True
+ROW4_PLACE_Z = -28.96
+ROW4 = [
+    (628.40, 178.90),   # 1번 (block_place_only.py 티칭값)
+    (628.40, 150.46),   # 2번 (추정)
+    (628.40, 124.32),   # 3번 (추정)
+]
+ROW4_PULL_X, ROW4_PULL_Z = 701.53, -9.19
+ROW4_PULL_DY = 173.68 - 178.90
+ROW4_PUSH_MAX_DIST = 100.0
+
+LIFT_DZ = 50.0
+SHIFT_DX = 60.0
+PUSH_DOWN_DZ = 30.0
+APPROACH_DZ = 50.0
+
+VEL, ACC = 60, 30
+DOWN_VEL, DOWN_ACC = 20, 10
+
+# ---------- 하강 순응제어 ----------
+COMPLY_DZ = 15.0
+DOWN_STX = [3000, 3000, 1000, 200, 200, 200]
+DOWN_CONTACT_FZ = 8.0
+Z_TOL = 0.5
+
+# ---------- 벽까지 밀기 ----------
+PUSH_VEL, PUSH_ACC = 5, 5
+PUSH_STIFFNESS = 200
+PUSH_CONTACT_FORCE = 3
+PUSH_MAX_DIST = 60.0
+BACKOFF = 3.0
+PUSH_TIMEOUT = 20.0
+
+# ---------- 툴 / TCP ----------
+TOOL_NAME = "Tool Weight"
+TCP_NAME = "GripperDA_v1"
+
+# ---------- 그리퍼 디지털 출력 ----------
+DO_GRIP = 1     # 오므리기(잡기)
+DO_OPEN = 3     # 벌리기
+
+
+def wrap_deg(a):
+    """각도를 (-180, 180] 으로."""
+    while a > 180.0:
+        a -= 360.0
+    while a <= -180.0:
+        a += 360.0
+    return a
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = rclpy.create_node("block_place_stock", namespace=ROBOT_ID)
+    DR_init.__dsr__node = node
+
+    try:
+        from DSR_ROBOT2 import (
+            movel, amovel, wait, check_motion,
+            get_current_posx, get_tool_force,
+            set_digital_output,
+            set_robot_mode, set_tool, set_tcp,
+            ROBOT_MODE_MANUAL, ROBOT_MODE_AUTONOMOUS,
+            set_ref_coord, task_compliance_ctrl, release_compliance_ctrl,
+            DR_BASE, DR_TOOL, DR_MV_MOD_ABS, DR_QSTOP, DR_SSTOP,
+            ON, OFF,
+        )
+        from DR_common2 import posx
+        from dsr_msgs2.srv import MoveStop
+    except ImportError as e:
+        node.get_logger().error(f"DSR_ROBOT2 import 실패: {e}")
+        rclpy.shutdown()
+        return
+
+    log = node.get_logger()
+
+    # 브링업이 모드를 자동으로 바꾸므로: 수동 -> 툴/TCP 설정 -> 자동
+    set_robot_mode(ROBOT_MODE_MANUAL)
+    set_tool(TOOL_NAME)
+    set_tcp(TCP_NAME)
+    set_robot_mode(ROBOT_MODE_AUTONOMOUS)
+    wait(0.5)
+    log.info("Robot mode -> AUTONOMOUS")
+
+    # 현재 자세 = 놓는 자세. 잡는 자세는 RZ + PICK_DRZ
+    current_pos, _ = get_current_posx(ref=DR_BASE)
+    RX, RY, RZ = current_pos[3], current_pos[4], current_pos[5]
+    RZ_PICK = wrap_deg(RZ + PICK_DRZ)
+    log.info(f"현재 위치: {[round(v, 2) for v in current_pos]} / 잡는 자세 RZ={RZ_PICK:.2f}")
+
+    # ===================================== 3. 그리퍼 =====================================
+    def grip():
+        log.info("오므리기 (DO1)")
+        set_digital_output(DO_OPEN, OFF)
+        set_digital_output(DO_GRIP, ON)
+        wait(1.0)
+
+    def release():
+        log.info("벌리기 (DO3)")
+        set_digital_output(DO_GRIP, OFF)
+        set_digital_output(DO_OPEN, ON)
+        wait(1.0)
+
+    # ===================================== 4. 이동 =====================================
+    def move(x, y, z, vel=VEL, acc=ACC, rz=None):
+        rz = RZ if rz is None else rz
+        log.info(f"이동 -> ({x:.2f}, {y:.2f}, {z:.2f}, RZ {rz:.1f})")
+        movel(posx(x, y, z, RX, RY, rz), vel=vel, acc=acc,
+              ref=DR_BASE, mod=DR_MV_MOD_ABS)
+
+    def go_travel(x, y, rz=None):
+        """지금 자리에서 TRAVEL_Z로 수직 상승 -> 그 높이로 (x, y) 위까지 이동 (자세도 여기서 바꿈)."""
+        pos, _ = get_current_posx(ref=DR_BASE)
+        if pos[2] < TRAVEL_Z - 1.0:
+            move(pos[0], pos[1], TRAVEL_Z, rz=pos[5])
+        move(x, y, TRAVEL_Z, rz=rz)
+
+    def move_down(x, y, z, rz=None):
+        """목표 Z + COMPLY_DZ 까지 위치제어 -> 마지막 구간 순응제어 -> 접촉 없으면 위치제어로 보정."""
+        rz = RZ if rz is None else rz
+        move(x, y, z + COMPLY_DZ, DOWN_VEL, DOWN_ACC, rz=rz)
+
+        log.info(f"순응 하강 -> ({x:.2f}, {y:.2f}, {z:.2f})")
+        set_ref_coord(DR_BASE)
+        task_compliance_ctrl(stx=DOWN_STX)
+        try:
+            movel(posx(x, y, z, RX, RY, rz), vel=DOWN_VEL, acc=DOWN_ACC,
+                  ref=DR_BASE, mod=DR_MV_MOD_ABS)
+            wait(0.3)
+            pos, _ = get_current_posx(ref=DR_BASE)
+            force = get_tool_force(DR_BASE)
+        finally:
+            release_compliance_ctrl()
+
+        fz = force[2] if force != -1 else 0.0
+        err = pos[2] - z
+        log.info(f"하강 결과: 목표 Z={z:.2f}, 실제 Z={pos[2]:.2f} (차이 {err:+.2f}), Fz={fz:.2f} N")
+
+        if abs(fz) >= DOWN_CONTACT_FZ:
+            log.info("접촉 감지 -> 이 높이에서 정지")
+        elif abs(err) > Z_TOL:
+            log.info("접촉 없음 -> 위치제어로 목표 Z까지 보정")
+            move(x, y, z, DOWN_VEL, DOWN_ACC, rz=rz)
+
+    # ===================================== 5. 정지 서비스 =====================================
+    # 컨트롤러 서비스 이름 = <namespace>/dsr_controller2/motion/move_stop (dsr_controller2.cpp svc_prefix_)
+    stop_cli = node.create_client(MoveStop, "dsr_controller2/motion/move_stop")
+    if not stop_cli.wait_for_service(timeout_sec=10.0):
+        log.error("motion/move_stop 서비스를 찾지 못함 -> 접촉 정지가 안 되므로 종료")
+        node.destroy_node()
+        rclpy.shutdown()
+        return
+
+    def move_stop(mode=DR_QSTOP):
+        req = MoveStop.Request()
+        req.stop_mode = mode
+        future = stop_cli.call_async(req)
+        rclpy.spin_until_future_complete(node, future, timeout_sec=2.0)
+        if not future.done():
+            log.error("move_stop 응답 없음 (정지 안 됐을 수 있음)")
+
+    # ===================================== 6. 적재대 윗면 측정 + 잡기 =====================================
+    def tool_fz():
+        f = get_tool_force(DR_TOOL)
+        return f[2] if isinstance(f, list) else None
+
+    def probe_top(x, y):
+        """
+        다문 그리퍼로 (x, y)를 순응 상태로 천천히 눌러 맨 위 윗면 Z를 잰다 (chan stock_probe.tap 과 같은 방식).
+        반환: (윗면 Z 또는 None, 실패 이유 또는 None). 끝나면 PROBE_START_Z 로 올라와 있음.
+        """
+        move(x, y, PROBE_START_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+        wait(0.3)                                               # 멈춘 상태의 힘을 기준으로
+        f0 = [v for v in (tool_fz() for _ in range(3)) if v is not None]
+        if not f0:
+            return None, "툴 힘 값을 읽지 못함"
+        f0 = sum(f0) / len(f0)
+
+        top, why = None, None
+        set_ref_coord(DR_BASE)
+        task_compliance_ctrl(stx=[3000, 3000, PROBE_STIFF_Z, 200, 200, 200])
+        try:
+            wait(0.2)
+            amovel(posx(x, y, PROBE_MIN_Z, RX, RY, RZ_PICK), vel=PROBE_VEL, acc=PROBE_VEL * 4,
+                   ref=DR_BASE, mod=DR_MV_MOD_ABS)
+            t0 = time.monotonic()
+            while True:
+                f = tool_fz()
+                if f is not None and abs(f - f0) >= PROBE_CONTACT_FORCE:
+                    move_stop(DR_SSTOP)
+                    wait(0.3)                                   # 멈춘 뒤 안정화
+                    top = get_current_posx(ref=DR_BASE)[0][2]
+                    log.info(f"  윗면 닿음: 반력 {abs(f - f0):.2f} N, Z {top:.2f}")
+                    break
+                if time.monotonic() - t0 > 0.5 and check_motion() == 0:
+                    why = f"Z {PROBE_MIN_Z:.1f} 까지 내려가도 닿지 않음"
+                    break
+                if time.monotonic() - t0 >= PROBE_TIMEOUT:
+                    move_stop(DR_SSTOP)
+                    why = f"{PROBE_TIMEOUT:.0f}s 안에 닿지 않음"
+                    break
+                time.sleep(0.02)
+        finally:
+            wait(0.2)
+            release_compliance_ctrl()
+            set_ref_coord(DR_BASE)
+            move(x, y, PROBE_START_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+        return top, why
+
+    slot_state = {"next": 0, "empty": [False] * len(SLOTS)}
+
+    def pick_block():
+        """1 -> 2 -> 3 -> 4 순서로 블록이 있는 칸을 찾아 잡는다. 잡은 칸 번호(1부터) 또는 None(전부 빔)."""
+        n = len(SLOTS)
+        for k in range(n):
+            i = (slot_state["next"] + k) % n
+            if slot_state["empty"][i]:
+                continue
+            x, y = SLOTS[i]
+            log.info(f"--- 적재대 {i + 1}번 칸 ({x:.2f}, {y:.2f}) 윗면 측정 ---")
+
+            go_travel(x, y, rz=RZ_PICK)                         # 기둥 위로 이동 + 90도 회전
+            grip()                                              # 다문 채로 누름 측정
+            top, why = probe_top(x, y)
+            if top is None:
+                log.warn(f"{i + 1}번 칸 측정 실패: {why} -> 다음 칸")
+                slot_state["empty"][i] = True
+                continue
+
+            count_f = (top - SLOT_BASE_Z) / BLOCK_H
+            log.info(f"{i + 1}번 칸: 윗면 Z {top:.2f} -> 약 {count_f:.1f}개")
+            if count_f < 0.5:
+                log.info(f"{i + 1}번 칸 비어 있음 -> 다음 칸")
+                slot_state["empty"][i] = True
+                continue
+
+            # 윗면 위로 올라가 벌림 -> 윗면 - GRIP_DEPTH 까지 내려가 잡기 -> 이동 높이로
+            move(x, y, top + GRIP_CLEAR, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+            release()
+            move_down(x, y, top - GRIP_DEPTH, rz=RZ_PICK)
+            grip()
+            move(x, y, TRAVEL_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+
+            slot_state["next"] = (i + 1) % n
+            if count_f < 1.5:                                   # 마지막 한 장을 가져감
+                slot_state["empty"][i] = True
+            return i + 1
+        return None
+
+    # ===================================== 7. 벽까지 밀기 (순응제어 + 접촉 감지 정지) =====================================
+    def push_until_wall(axis, sign, label, max_dist=PUSH_MAX_DIST):
+        """순응제어(밀기 축만 부드럽게)로 axis 방향(sign)으로 천천히 이동, 반력이 PUSH_CONTACT_FORCE 이상 변하면 정지."""
+        start_pos, _ = get_current_posx(ref=DR_BASE)
+        start = list(start_pos)
+        target = list(start_pos)
+        target[axis] += sign * max_dist
+
+        stx = [3000, 3000, 3000, 200, 200, 200]
+        stx[axis] = PUSH_STIFFNESS
+
+        set_ref_coord(DR_BASE)
+        task_compliance_ctrl(stx=stx)
+        wait(0.3)
+        f0 = get_tool_force(DR_BASE)
+        base_f = f0[axis] if f0 != -1 else 0.0
+
+        log.info(f"{label} 밀기 시작 ({'XY'[axis]}={start[axis]:.2f}, 기준 F={base_f:.2f} N)")
+        amovel(posx(*target), vel=PUSH_VEL, acc=PUSH_ACC, ref=DR_BASE, mod=DR_MV_MOD_ABS)
+
+        hit = None
+        t0 = time.monotonic()
+        try:
+            while True:
+                force = get_tool_force(DR_BASE)
+                df = (force[axis] - base_f) if force != -1 else 0.0
+
+                if abs(df) >= PUSH_CONTACT_FORCE:
+                    move_stop()
+                    pos, _ = get_current_posx(ref=DR_BASE)
+                    hit = pos[axis]
+                    log.info(f"벽 접촉 감지: dF={df:.2f} N, {'XY'[axis]}={hit:.2f}")
+                    break
+
+                if check_motion() == 0:
+                    log.warn(f"최대 거리 {max_dist}mm 이동, 벽 못 찾음")
+                    break
+
+                if time.monotonic() - t0 >= PUSH_TIMEOUT:
+                    move_stop()
+                    log.warn("밀기 시간 초과")
+                    break
+
+                time.sleep(0.01)
+        finally:
+            wait(0.3)
+            release_compliance_ctrl()
+            set_ref_coord(DR_BASE)
+
+        return hit
+
+    # ===================================== 8. 블록 1개 놓기 (1~3줄) =====================================
+    def place_one(place_x, place_y, shift_dy):
+        go_travel(place_x, place_y)                             # 원래 자세로 돌려서 놓는 위치 위로
+        move(place_x, place_y, PLACE_Z + APPROACH_DZ)
+        move_down(place_x, place_y, PLACE_Z)
+        release()
+
+        push_z = PLACE_Z + LIFT_DZ - PUSH_DOWN_DZ
+        lift_z = PLACE_Z + LIFT_DZ
+
+        # 들고 -> 오므리고 -> +X 쪽으로 이동 -> 내림 -> -X로 벽(앞줄 블록)까지 밀기
+        move(place_x, place_y, lift_z, DOWN_VEL, DOWN_ACC)
+        grip()
+        move(place_x + SHIFT_DX, place_y, lift_z)
+        move_down(place_x + SHIFT_DX, place_y, push_z)
+        hit_x = push_until_wall(axis=0, sign=-1, label="-X")
+
+        pos, _ = get_current_posx(ref=DR_BASE)
+        move(pos[0] + BACKOFF, pos[1], pos[2], DOWN_VEL, DOWN_ACC)
+        move(pos[0] + BACKOFF, pos[1], lift_z, DOWN_VEL, DOWN_ACC)
+
+        hit_y = None
+        if shift_dy is not None:
+            # -Y 쪽으로 이동 -> 내림 -> +Y로 벽까지 밀기
+            move(place_x, place_y - shift_dy, lift_z)
+            move_down(place_x, place_y - shift_dy, push_z)
+            hit_y = push_until_wall(axis=1, sign=+1, label="+Y")
+
+            pos, _ = get_current_posx(ref=DR_BASE)
+            move(pos[0], pos[1] - BACKOFF, pos[2], DOWN_VEL, DOWN_ACC)
+            move(pos[0], pos[1] - BACKOFF, lift_z, DOWN_VEL, DOWN_ACC)
+
+        return hit_x, hit_y
+
+    # ===================================== 8-1. 4줄 블록 1개 놓기 (block_place_only.py 위치 + X 밀기) =====================================
+    def place_one_row4(place_x, place_y):
+        go_travel(place_x, place_y)
+        move(place_x, place_y, ROW4_PLACE_Z + APPROACH_DZ)
+        move_down(place_x, place_y, ROW4_PLACE_Z)
+        release()
+        move(place_x, place_y, ROW4_PLACE_Z + APPROACH_DZ, DOWN_VEL, DOWN_ACC)
+
+        pull_y = place_y + ROW4_PULL_DY
+        grip()
+        move(ROW4_PULL_X, pull_y, ROW4_PULL_Z + APPROACH_DZ)
+        move(ROW4_PULL_X, pull_y, ROW4_PULL_Z, DOWN_VEL, DOWN_ACC)
+        hit_x = push_until_wall(axis=0, sign=-1, label="4줄 -X", max_dist=ROW4_PUSH_MAX_DIST)
+
+        pos, _ = get_current_posx(ref=DR_BASE)
+        move(pos[0] + BACKOFF, pos[1], pos[2], DOWN_VEL, DOWN_ACC)
+        move(pos[0] + BACKOFF, pos[1], ROW4_PULL_Z + APPROACH_DZ, DOWN_VEL, DOWN_ACC)
+        return hit_x
+
+    # ===================================== 9. 작업 =====================================
+    # 놓을 순서: 1~3줄 (줄 x 칸), 그다음 4줄
+    jobs = []
+    for r in range(NUM_ROWS):
+        for c, (y1, shift_dy) in enumerate(ROW1):
+            jobs.append((f"{r + 1}줄 {c + 1}번", ROW1_X + r * ROW_DX, y1, shift_dy, False))
+    if DO_ROW4:
+        for c, (x4, y4) in enumerate(ROW4):
+            jobs.append((f"4줄 {c + 1}번", x4, y4, None, True))
+
+    results = []
+    try:
+        log.info(f"이동 높이 Z={TRAVEL_Z:.2f}, 측정 시작 Z={PROBE_START_Z:.2f}, 측정 하한 Z={PROBE_MIN_Z:.2f}")
+        for tag, px, py, shift_dy, row4 in jobs:
+            log.info(f"===== {tag}: 놓는 위치 ({px:.2f}, {py:.2f}) =====")
+
+            slot = pick_block()
+            if slot is None:
+                log.error("적재대 4칸이 모두 비었거나 측정 실패 -> 작업 중단")
+                break
+            log.info(f"{tag}: 적재대 {slot}번 칸에서 잡음")
+
+            if row4:
+                hit_x, hit_y = place_one_row4(px, py), None
+            else:
+                hit_x, hit_y = place_one(px, py, shift_dy)
+            push_y = (not row4) and shift_dy is not None
+            results.append((tag, slot, hit_x, hit_y, push_y))
+            if hit_x is None or (push_y and hit_y is None):
+                log.error(f"{tag}: 벽/블록에 닿지 않은 밀기가 있음 (위 로그 확인)")
+
+        go_travel(*get_current_posx(ref=DR_BASE)[0][:2])        # 끝나면 이동 높이로
+        log.info(f"===== 완료: {len(results)} / {len(jobs)}개 =====")
+        for tag, slot, hx, hy, py_ in results:
+            log.info(f"{tag}: {slot}번 칸, X접촉={hx}" + (f", Y접촉={hy}" if py_ else ""))
+
+    except KeyboardInterrupt:
+        log.info("Program Stopped")
+    except Exception as e:
+        log.error(f"작업 중 오류: {e}")
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
