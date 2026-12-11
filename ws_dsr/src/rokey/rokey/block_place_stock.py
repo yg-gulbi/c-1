@@ -5,9 +5,11 @@
 Doosan M0609 + RG2, ROS2 Jazzy (DSR_ROBOT2)
 
 잡기 (새 방식, chan 브랜치 paving_stock/stock_probe.py 알고리즘에 우리 값):
-  * 적재대 칸 순서 1 -> 2 -> 3 -> 4 -> 1 ... 한 장씩 (모든 칸이 한 층씩 같이 내려감)
+  * 적재대 4칸 x 3개 = 12개로 시작 (STACK_INIT). 칸 순서 1 -> 2 -> 3 -> 4 -> 1 ... 한 장씩
+    (모든 칸이 한 층씩 같이 내려감: 1~4번째 블록 3층, 5~8번째 2층, 9~12번째 1층)
   1) 높은 이동 높이(TRAVEL_Z)로 올라가서 칸 위로 이동, 그리퍼를 90도 돌린 자세(PICK_DRZ)로 바꿈
-  2) 그리퍼를 다물고 순응제어로 천천히(10mm/s) 내려가다 반력이 2N 늘면 멈춤 -> 맨 위 블록 윗면 Z
+  2) 그리퍼를 다물고, 예상 윗면(바닥판 + 남은 개수 x 15) 위 30mm(한 층 + 15)부터 순응제어로 천천히(10mm/s) 내려가다
+     반력이 2N 늘면 멈춤 -> 맨 위 블록 윗면 Z. 잰 개수가 예상과 다르면 경고 (잰 높이로 잡음)
      (바닥판 높이에서 닿으면 빈 칸 -> 다음 칸)
   3) 윗면 위로 살짝 올라가 그리퍼를 벌림 -> 윗면 - GRIP_DEPTH(12mm)까지 내려가 잡기 -> TRAVEL_Z로 상승
 놓기 (기존 block_place_rows.py와 같음): 그리퍼를 원래 자세로 돌려서
@@ -45,6 +47,7 @@ SLOTS = [
 SLOT_BASE_Z = 16.99
 BLOCK_H = 15.0          # 블록 한 층 높이 [mm] (chan 실측 약 14.8)
 MAX_STACK = 3           # 칸당 최대 개수
+STACK_INIT = [3, 3, 3, 3]   # 시작할 때 칸마다 쌓여 있는 개수 (1~4번 칸) -> 합계 12개
 GRIP_DEPTH = 12.0       # 윗면에서 이만큼 아래에서 잡음 [mm] (블록 15mm 중 위쪽 12mm)
 GRIP_CLEAR = 15.0       # 윗면을 잰 뒤 이만큼 올라가서 그리퍼 벌림 [mm]
 PICK_DRZ = 90.0         # 잡을 때 그리퍼 회전 (놓는 자세 RZ 기준) [deg]
@@ -59,7 +62,6 @@ PROBE_VEL = 10.0        # 측정 하강 속도 [mm/s]
 PROBE_CONTACT_FORCE = 2.0   # 반력이 이만큼 늘면 닿음 [N]
 PROBE_STIFF_Z = 500.0   # 측정 하강 중 Z 강성 [N/m]
 PROBE_TIMEOUT = 15.0    # 칸 하나 최대 측정 시간 [s]
-PROBE_START_Z = SLOT_BASE_Z + MAX_STACK * BLOCK_H + PROBE_CLEAR_DZ
 PROBE_MIN_Z = SLOT_BASE_Z - 0.4 * BLOCK_H       # 바닥판보다 이만큼 더 내려가면 측정 실패
 
 # ===================================== 2. 놓기 (block_place_rows.py와 같음) =====================================
@@ -243,12 +245,15 @@ def main(args=None):
         f = get_tool_force(DR_TOOL)
         return f[2] if isinstance(f, list) else None
 
-    def probe_top(x, y):
+    def probe_top(x, y, expect_n):
         """
         다문 그리퍼로 (x, y)를 순응 상태로 천천히 눌러 맨 위 윗면 Z를 잰다 (chan stock_probe.tap 과 같은 방식).
-        반환: (윗면 Z 또는 None, 실패 이유 또는 None). 끝나면 PROBE_START_Z 로 올라와 있음.
+        예상 개수(expect_n)의 윗면 + PROBE_CLEAR_DZ 에서 측정 하강 시작.
+        반환: (윗면 Z 또는 None, 실패 이유 또는 None). 끝나면 측정 시작 높이로 올라와 있음.
         """
-        move(x, y, PROBE_START_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+        # 예상보다 한 층 더 높아도 위치제어로 박지 않게 한 층(BLOCK_H) 여유를 더함
+        start_z = SLOT_BASE_Z + (min(expect_n, MAX_STACK) + 1) * BLOCK_H + PROBE_CLEAR_DZ
+        move(x, y, start_z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
         wait(0.3)                                               # 멈춘 상태의 힘을 기준으로
         f0 = [v for v in (tool_fz() for _ in range(3)) if v is not None]
         if not f0:
@@ -283,35 +288,38 @@ def main(args=None):
             wait(0.2)
             release_compliance_ctrl()
             set_ref_coord(DR_BASE)
-            move(x, y, PROBE_START_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+            move(x, y, start_z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
         return top, why
 
-    slot_state = {"next": 0, "empty": [False] * len(SLOTS)}
+    slot_state = {"next": 0, "count": list(STACK_INIT)}     # 칸마다 남은 개수
 
     def pick_block():
         """1 -> 2 -> 3 -> 4 순서로 블록이 있는 칸을 찾아 잡는다. 잡은 칸 번호(1부터) 또는 None(전부 빔)."""
         n = len(SLOTS)
         for k in range(n):
             i = (slot_state["next"] + k) % n
-            if slot_state["empty"][i]:
+            expect = slot_state["count"][i]
+            if expect <= 0:
                 continue
             x, y = SLOTS[i]
-            log.info(f"--- 적재대 {i + 1}번 칸 ({x:.2f}, {y:.2f}) 윗면 측정 ---")
+            log.info(f"--- 적재대 {i + 1}번 칸 ({x:.2f}, {y:.2f}) 윗면 측정, 예상 {expect}개 ---")
 
             go_travel(x, y, rz=RZ_PICK)                         # 기둥 위로 이동 + 90도 회전
             grip()                                              # 다문 채로 누름 측정
-            top, why = probe_top(x, y)
+            top, why = probe_top(x, y, expect)
             if top is None:
-                log.warn(f"{i + 1}번 칸 측정 실패: {why} -> 다음 칸")
-                slot_state["empty"][i] = True
+                log.warn(f"{i + 1}번 칸 측정 실패: {why} -> 이 칸은 빼고 다음 칸")
+                slot_state["count"][i] = 0
                 continue
 
             count_f = (top - SLOT_BASE_Z) / BLOCK_H
-            log.info(f"{i + 1}번 칸: 윗면 Z {top:.2f} -> 약 {count_f:.1f}개")
+            log.info(f"{i + 1}번 칸: 윗면 Z {top:.2f} -> 약 {count_f:.1f}개 (예상 {expect}개)")
             if count_f < 0.5:
-                log.info(f"{i + 1}번 칸 비어 있음 -> 다음 칸")
-                slot_state["empty"][i] = True
+                log.warn(f"{i + 1}번 칸이 비어 있음 (예상 {expect}개) -> 다음 칸")
+                slot_state["count"][i] = 0
                 continue
+            if abs(count_f - expect) > 0.3:
+                log.warn(f"{i + 1}번 칸: 잰 개수 {count_f:.1f}개가 예상 {expect}개와 다름 -> 잰 높이로 잡음")
 
             # 윗면 위로 올라가 벌림 -> 윗면 - GRIP_DEPTH 까지 내려가 잡기 -> 이동 높이로
             move(x, y, top + GRIP_CLEAR, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
@@ -321,8 +329,8 @@ def main(args=None):
             move(x, y, TRAVEL_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
 
             slot_state["next"] = (i + 1) % n
-            if count_f < 1.5:                                   # 마지막 한 장을 가져감
-                slot_state["empty"][i] = True
+            slot_state["count"][i] = max(round(count_f) - 1, 0)    # 잰 개수 기준으로 남은 개수
+            log.info(f"남은 개수: {slot_state['count']} (합계 {sum(slot_state['count'])})")
             return i + 1
         return None
 
@@ -442,7 +450,10 @@ def main(args=None):
 
     results = []
     try:
-        log.info(f"이동 높이 Z={TRAVEL_Z:.2f}, 측정 시작 Z={PROBE_START_Z:.2f}, 측정 하한 Z={PROBE_MIN_Z:.2f}")
+        log.info(f"적재대 {STACK_INIT} = {sum(STACK_INIT)}개, 놓을 블록 {len(jobs)}개 / "
+                 f"이동 높이 Z={TRAVEL_Z:.2f}, 측정 하한 Z={PROBE_MIN_Z:.2f}")
+        if sum(STACK_INIT) < len(jobs):
+            log.warn(f"적재대 블록({sum(STACK_INIT)}개)이 놓을 개수({len(jobs)}개)보다 적음 -> 있는 만큼만 놓음")
         for tag, px, py, shift_dy, row4 in jobs:
             log.info(f"===== {tag}: 놓는 위치 ({px:.2f}, {py:.2f}) =====")
 
