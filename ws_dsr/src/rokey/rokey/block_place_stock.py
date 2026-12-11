@@ -120,6 +120,8 @@ TCP_NAME = "GripperDA_v1"
 # ---------- 그리퍼 디지털 출력 ----------
 DO_GRIP = 1     # 오므리기(잡기)
 DO_OPEN = 3     # 벌리기
+GRIP_WAIT = 1.0         # 오므리기/벌리기 후 기다리는 시간 [s]
+PICK_OPEN_WAIT = 2.5    # 잡기 직전 벌리기: 측정 때문에 완전히 다문 상태에서 끝까지 벌어질 때까지 [s]
 
 
 def wrap_deg(a):
@@ -171,17 +173,17 @@ def main(args=None):
     log.info(f"현재 위치: {[round(v, 2) for v in current_pos]} / 잡는 자세 RZ={RZ_PICK:.2f}")
 
     # ===================================== 3. 그리퍼 =====================================
-    def grip():
+    def grip(wait_s=GRIP_WAIT):
         log.info("오므리기 (DO1)")
         set_digital_output(DO_OPEN, OFF)
         set_digital_output(DO_GRIP, ON)
-        wait(1.0)
+        wait(wait_s)
 
-    def release():
-        log.info("벌리기 (DO3)")
+    def release(wait_s=GRIP_WAIT):
+        log.info(f"벌리기 (DO3), {wait_s:.1f}s 대기")
         set_digital_output(DO_GRIP, OFF)
         set_digital_output(DO_OPEN, ON)
-        wait(1.0)
+        wait(wait_s)
 
     # ===================================== 4. 이동 =====================================
     def move(x, y, z, vel=VEL, acc=ACC, rz=None):
@@ -330,7 +332,7 @@ def main(args=None):
 
             # 윗면 위로 올라가 벌림 -> 윗면 - GRIP_DEPTH 까지 내려가 잡기 -> 이동 높이로
             move(x, y, top + GRIP_CLEAR, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
-            release()
+            release(PICK_OPEN_WAIT)                             # 다문 상태에서 끝까지 벌어질 때까지 기다림
             move_down(x, y, top - GRIP_DEPTH, rz=RZ_PICK)
             grip()
             move(x, y, TRAVEL_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
