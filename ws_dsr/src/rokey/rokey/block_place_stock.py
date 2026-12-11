@@ -9,7 +9,7 @@ Doosan M0609 + RG2, ROS2 Jazzy (DSR_ROBOT2)
      반력이 2N 늘면 멈춤 -> 칸마다 맨 위 윗면 Z와 개수 ("눌러보니 3개 있습니다")
   [블록마다] 칸 순서 1 -> 2 -> 3 -> 4 -> 1 ... 한 장씩 (모든 칸이 한 층씩 같이 내려감)
   1) 높은 이동 높이(TRAVEL_Z)로 칸 위로 이동, 그리퍼를 90도 돌린 자세(PICK_DRZ)로 바꿈
-  2) 그리퍼 벌림 -> 그 칸 윗면 - GRIP_DEPTH(42.27mm, 임시값)까지 내려가 잡기 -> TRAVEL_Z로 상승
+  2) 그리퍼 벌림 -> 그 칸 윗면 - grip_depth(기본 27.27mm, -p grip_depth:=값 으로 조정)까지 내려가 잡기 -> TRAVEL_Z로 상승
   3) 다시 재지 않고, 그 칸 윗면을 BLOCK_H(15mm) 낮춰 둠 (다음 층)
 놓기 (기존 block_place_rows.py와 같음): 그리퍼를 원래 자세로 돌려서
   1~3줄: 놓기 -> -X 밀기 -> (1, 2번) +Y 밀기 / 4줄: block_place_only.py 위치, -X만 밀기
@@ -17,6 +17,7 @@ Doosan M0609 + RG2, ROS2 Jazzy (DSR_ROBOT2)
 실행:
   ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=192.168.1.100
   ros2 run rokey block_place_stock
+  ros2 run rokey block_place_stock --ros-args -p grip_depth:=30.0   # 잡는 깊이만 바꿔서 실행
 """
 import time
 
@@ -41,7 +42,7 @@ SLOTS = [
     (SLOT1_X + SLOT_DX, SLOT1_Y),              # 3번 (X -55)
     (SLOT1_X + SLOT_DX, SLOT1_Y + SLOT_DY),    # 4번 (X -55, Y -120)
 ]
-BLOCK_H = 15.0          # 블록 한 층 높이 [mm] (chan 실측 약 14.8)
+BLOCK_H = 12.0          # 블록 한 층 높이 [mm] (chan 실측 약 14.8)
 MAX_STACK = 3           # 칸당 최대 개수
 # 1번 칸에서 그리퍼 다물고(DO1) 읽은 Z 16.99 = 블록 3개가 쌓인 맨 위 윗면
 # (처음에 '빈 바닥판'으로 잘못 가정 -> 모든 칸을 0개로 계산해서 '모두 비었음'으로 중단됐음)
@@ -52,7 +53,8 @@ STACK_INIT = [3, 3, 3, 3]   # 시작할 때 칸마다 쌓여 있는 개수 (1~4�
 #   RG2는 벌리면 손가락 끝이 올라가므로, 다문 상태로 잰 윗면보다 깊이 내려가야 함
 #   57.27 (기존 잡는 위치의 chan 25.59 - 우리 -31.68)로 했더니 블록 2개를 한꺼번에 잡음 -> 한 층(15) 얕게
 #   !! 임시값. 3개 쌓인 칸에서 맨 위 1개만 잡히는 높이를 TP로 읽어서 GRIP_DEPTH = 16.99 - (그 Z) 로 바꿀 것
-GRIP_DEPTH = 57.27 - BLOCK_H     # = 42.27
+#   42.27(57.27 - 15)로도 2개를 잡음 -> 한 층 더 얕게. 실행할 때 -p grip_depth:=값 으로 바꿀 수 있음
+GRIP_DEPTH = 57.27 - 2 * BLOCK_H     # = 27.27
 PICK_DRZ = 90.0         # 잡을 때 그리퍼 회전 (놓는 자세 RZ 기준) [deg]
 
 # 기둥(L자) 위로 지나가는 이동 높이: 바닥판 + 기둥 높이 + 여유 (chan: 기둥 170, 여유 30)
@@ -71,7 +73,7 @@ PROBE_MIN_Z = SLOT_BASE_Z - 0.4 * BLOCK_H       # 바닥판보다 이만큼 더 
 PLACE_Z = -45.42                                    # 놓는 높이 (1~3줄)
 
 # 1줄 X (한 줄 안에서는 X 통일). 2, 3줄 = ROW1_X + ROW_DX * (줄-1)
-ROW1_X = 407.99
+ROW1_X = 409.00
 # 줄마다 같은 Y와 SHIFT_DY: (Y, SHIFT_DY). SHIFT_DY None 이면 +Y 밀기 안 함
 ROW1 = [
     (175.14, 40.0),     # 1번 (block_place.py)
@@ -98,11 +100,11 @@ SHIFT_DX = 60.0
 PUSH_DOWN_DZ = 30.0
 APPROACH_DZ = 50.0
 
-VEL, ACC = 100, 70
-DOWN_VEL, DOWN_ACC = 20, 10
+VEL, ACC = 150, 100
+DOWN_VEL, DOWN_ACC = 50, 30
 
 # ---------- 하강 순응제어 ----------
-COMPLY_DZ = 15.0
+COMPLY_DZ = 12.0
 DOWN_STX = [3000, 3000, 1000, 200, 200, 200]
 DOWN_CONTACT_FZ = 8.0
 Z_TOL = 0.5
@@ -159,6 +161,10 @@ def main(args=None):
         return
 
     log = node.get_logger()
+
+    # 잡는 깊이는 실행할 때 바꿀 수 있게 (빌드 없이 조정): ros2 run rokey block_place_stock --ros-args -p grip_depth:=30.0
+    grip_depth = float(node.declare_parameter("grip_depth", GRIP_DEPTH).value)
+    log.info(f"잡는 깊이 grip_depth = {grip_depth:.2f} mm (윗면 - 이 값에서 잡음)")
 
     # 브링업이 모드를 자동으로 바꾸므로: 수동 -> 툴/TCP 설정 -> 자동
     set_robot_mode(ROBOT_MODE_MANUAL)
@@ -342,7 +348,7 @@ def main(args=None):
                 continue
             x, y = SLOTS[i]
             top = slot_state["top"][i]
-            grip_z = top - GRIP_DEPTH
+            grip_z = top - grip_depth
             log.info(f"--- 적재대 {i + 1}번 칸에서 잡기: {slot_state['count'][i]}층, "
                      f"윗면 Z {top:.2f} -> 잡는 Z {grip_z:.2f} ---")
 
