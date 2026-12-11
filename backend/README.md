@@ -28,6 +28,20 @@
 | 검사 결과 | 줄눈 번호, 단차값, 판정 | 단위, 데이터 형식과 오류 응답 |
 | ROS 2 연동 | C-1 기능 노드의 상태와 결과 수신 | 전달 방식과 인터페이스 책임 범위 |
 
+## 현재 구현
+
+| 파일 | 내용 |
+| --- | --- |
+| `app/main.py` | 관제 웹 백엔드 (ROS 2 노드 `/paving_web`, 읽기 전용). `/paving/status`를 받아 `/api/snapshot`, `/events`(SSE), `/api/results`(CSV·JSON), `/api/alarms`로 전달하고 `frontend/src` 화면을 서빙 |
+
+```bash
+cd ws_cobot1 && colcon build --packages-select paving_hmi && source install/setup.bash && cd ..
+python3 backend/app/main.py                                   # http://<노트북 IP>:8000
+python3 backend/app/main.py --ros-args -p port:=8077 -p host:=127.0.0.1
+```
+
+프레임워크 없이 Python 표준 라이브러리 HTTP 서버를 씁니다. 공통 형식은 `paving_hmi.protocol`을 가져다 씁니다. 자세한 내용은 [HMI 파트 기록](../docs/parts/hmi/README.md)에 있습니다.
+
 ## 검증
 
 현재는 폴더 구성 단계입니다. 구현 후 API 요청·응답, ROS 2 상태 수신, 오류 전달을 계약에 맞춰 확인하고 통합시험 기록에 연결합니다.

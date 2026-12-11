@@ -21,7 +21,6 @@ setup(
             'paving_hmi = paving_hmi.hmi_main:main',
             'paving_task_sim = paving_hmi.task_sim:main',
             'paving_db_logger = paving_hmi.db_logger:main',
-            'paving_web = paving_hmi.web_dashboard:main',
         ],
     },
 )

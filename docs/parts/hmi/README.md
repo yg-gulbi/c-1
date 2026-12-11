@@ -19,7 +19,7 @@
 cd ws_cobot1 && colcon build --packages-select paving_hmi && source install/setup.bash
 ros2 run paving_hmi paving_task_sim      # 가상 작업 노드 (실물 작업 노드가 생기면 대체)
 ros2 run paving_hmi paving_hmi           # 제어 HMI
-ros2 run paving_hmi paving_web           # 웹 대시보드 http://<노트북 Wi-Fi IP>:8000 (읽기 전용)
+python3 backend/app/main.py              # 관제 웹 http://<노트북 Wi-Fi IP>:8000 (읽기 전용, 저장소 루트에서)
 ros2 run paving_hmi paving_db_logger     # SQLite 기록
 ```
 
@@ -27,11 +27,14 @@ Doosan 서비스·토픽(`/dsr01/...`)을 쓰는 기능(안전 감시, E08, E09)
 
 ## 구성
 
+`ws_cobot1/src/paving_hmi/paving_hmi/`의 ROS 2 패키지와 저장소 루트의 `backend/`·`frontend/`로 나뉩니다.
+
 | 파일 | 내용 |
 | --- | --- |
 | `protocol.py` | 토픽 이름, 상태·단계·칸 상태, 알람 코드(E 번호), 상태별 안내 문구, 계획 검사 |
 | `hmi_main.py` | 제어 HMI (U-A ~ U-F) |
-| `web_dashboard.py` | 웹 대시보드 (U-W1 ~ U-W4), 표준 라이브러리 HTTP 서버 + SSE |
+| `backend/app/main.py` | 관제 웹 백엔드 (ROS 노드 `/paving_web`): 상태 수신, `/api/snapshot`·`/events`(SSE)·`/api/results`·`/api/alarms`, 화면 파일 서빙. 표준 라이브러리 HTTP 서버 |
+| `frontend/src/` | 관제 웹 화면 (U-W1 ~ U-W4): `index.html`·`app.js`·`style.css`, 읽기 전용 |
 | `task_sim.py` | 가상 작업 노드: 공정 흉내, 실패를 섞어 알람 시험 |
 | `guard.py` | UI 사전 정지: 툴 힘·외력·관절 각도·관절 속도가 한계에 닿기 전에 `move_stop` |
 | `db_logger.py` | 실행·이벤트·알람·칸 결과를 SQLite에 기록 |
