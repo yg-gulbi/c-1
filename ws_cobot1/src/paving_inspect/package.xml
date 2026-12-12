@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>paving_inspect</name>
+  <version>0.1.0</version>
+  <description>C-1 단차 검사 (SR-F11~F13): 젠가 윗면을 힘 감지로 접촉 측정해 목표 Z ±허용값으로 판정</description>
+  <maintainer email="todo@example.com">C-1</maintainer>
+  <license>Apache-2.0</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>paving_common</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

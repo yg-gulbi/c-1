@@ -1,0 +1,102 @@
+# paving_inspect · 단차 검사 (SR-F11~F13)
+
+젠가 윗면을 닫은 RG2 손가락 끝으로 눌러 접촉 Z를 재고, 모든 칸을 잰 뒤 **측정점 Z 평균 ± 2 mm** 안이면 합격으로 판정합니다 (고정 `target_z`는 측정 높이와 젠가 없음 판정에만 씀). 모든 길이는 mm입니다.
+
+## 구성
+| 파일 | 역할 | 로봇 필요 |
+| --- | --- | --- |
+| `paving_common/geometry.py` | 교시 2점으로 작업 영역 좌표(u, v) → 베이스 좌표, 이동 좌표 검증(SR-S06) | 아니요 |
+| `paving_common/robot_io.py` | DSR_ROBOT2 래퍼: movel, 그리퍼 DO, `probe_z` 힘 감지 접촉 측정 | 예 |
+| `paving_common/fake_robot.py` | 로봇 없이 흐름을 시험하는 가짜 로봇 | 아니요 |
+| `layout.py` | 4×3 배치 → 칸과 측정점(젠가마다 중심 ±`probe_offsets_u` 두 점, 지금 ±10 mm) | 아니요 |
+| `step_eval.py` | 점·칸 판정: PASS / STEP_FAIL / MISSING / PROBE_TIMEOUT | 아니요 |
+| `calibration.py` | 기준 측정 결과(윗면·바닥·두께) 계산, 저장·불러오기 | 아니요 |
+| `decision.py` | 작업자 선택(터미널·자동), 질문·답·설치 결과 메시지 형식 | 아니요 |
+| `inspector.py` | 검사 순서 실행(줄마다 방향 교대), 요약, CSV 기록 | 아니요 |
+| `inspect_node.py` | ROS2 노드, `/paving/inspect/result` (String, JSON) 발행 | 예 |
+
+## 칸 번호 (`layout.numbering: ui`, HMI와 같음)
+HMI(`paving_hmi/protocol.py` `install_order`)의 설치 순서 번호를 그대로 씁니다. 로봇에서 가장 먼 줄(Y가 큰 쪽)이 r=0이고, 줄마다 지그재그, 줄 안의 첫 칸(c=0)은 로봇 쪽입니다. 위에서 본 그림(로봇은 아래, +X가 위, +Y가 왼쪽):
+
+```
+            Y≈175   Y≈150   Y≈124
+X≈625     │   4  │   5  │  12  │   ← 로봇에서 먼 쪽
+X≈550     │   3  │   6  │  11  │
+X≈475     │   2  │   7  │  10  │
+X≈400     │   1  │   8  │   9  │   ← 로봇 쪽 (벽 W03)
+          바깥 벽 쪽          도로 쪽          ● 로봇
+          (r=0)    (r=1)    (r=2)
+```
+- 결과·CSV의 `row`, `col`도 이 기준입니다(`row` 0 = Y≈175 줄, `col` 0 = 로봇 쪽). HMI 인덱스 = row × cols + col.
+- 측정 순서는 번호와 상관없이 이동이 짧은 순서: 9 → 10 → 11 → 12 → 5 → 6 → 7 → 8 → 1 → 2 → 3 → 4.
+- `numbering: legacy`면 예전 번호(도로 쪽 줄 1~4, 로봇 쪽부터)입니다.
+
+## 판정
+- 기준 Z = 젠가가 있는 측정점의 평균 (`judge.reference: mean`, `fixed`로 바꾸면 target_z 기준).
+- 점: |Z − 기준 Z| ≤ 2.0 → 합격 (`judge.tolerance`, 12-11 팀 구두 합의). 편차가 정확히 2.0이면 `judge.boundary_inclusive: true`(기본)일 때 합격, `false`면 불합격. target_z보다 8 mm 넘게 낮으면 젠가 없음(평균에서 뺌). 최저 높이(target_z − search_depth)까지 내려가도 아무것도 닿지 않으면 젠가 없음(`probe.below_limit_as_missing: true`, 기록 Z는 최저 높이, 이유 below_limit). 시간 초과·통신 오류·범위 밖 좌표만 측정 실패(평균에서 뺌, 작업자에게 retry/skip/stop을 물음).
+- 순응제어(Z 강성 200 N/m)라 바닥에 닿아도 힘이 `contact_n`(3 N)에 못 미칠 수 있습니다. 최저 높이까지 명령 이동이 끝났을 때 실제 Z가 최저 높이 + `probe.rest_margin_mm`(2 mm)보다 위에 멈춰 있으면 그 높이를 접촉으로 봅니다(이유 `rest_contact`). 바닥이면 8 mm 규칙에 따라 MISSING이 됩니다.
+- 판정은 모든 칸을 잰 뒤에 나옵니다. 칸마다 `{"type": "measured"}`가 먼저 발행되고, 끝나면 `{"type": "cell"}`, `{"type": "summary"}`(ref_z_mm 포함)가 나옵니다. `cells`로 일부 칸만 재면 그 칸들의 평균이 기준이 됩니다.
+- 칸: 두 점 모두 합격이면 PASS, 둘 다 젠가 없음이면 MISSING, 하나라도 측정 실패면 PROBE_TIMEOUT, 나머지는 STEP_FAIL(기울어짐 포함).
+
+## 작업자 선택·설치 결과 인터페이스
+모두 `std_msgs/String`(JSON)입니다. 불합격 선택지 이름은 HMI(`paving_hmi` STEP_FAIL 알람)와 같은 `repress` / `replace` / `accept`입니다.
+
+| 토픽 | 방향 | 내용 |
+| --- | --- | --- |
+| `/paving/inspect/result` | 발행 | `measured`, `cell`, `summary`, 그리고 선택이 필요할 때 `need_decision` |
+| `/paving/cmd` | 구독 | 작업자 답 `inspect_decision` (`decision.source: topic`일 때) |
+| `/paving/install/result` | 구독 | 설치 결과. 검사 시작 전 1초 동안 받은 값을 씁니다 |
+
+```json
+{"type": "need_decision", "alarm": "STEP_FAIL", "cell_id": 3, "options": ["repress", "replace", "accept", "stop"]}
+{"type": "need_decision", "alarm": "PROBE_TIMEOUT", "cell_id": 3, "point": 0, "options": ["retry", "skip", "stop"]}
+{"cmd": "inspect_decision", "cell_id": 3, "alarm": "STEP_FAIL", "choice": "repress"}
+{"cell_id": 3, "status": "PLACED"}
+```
+- 답은 `cell_id`와 `alarm`이 질문과 같고 `choice`가 선택지에 있을 때만 받습니다.
+- 측정 실패(PROBE_TIMEOUT, 측정 중 바로 물음): `retry` 같은 점 다시 측정(`decision.max_probe_retry`회까지, 넘으면 묻지 않고 skip) / `skip` 측정 실패로 둠 / `stop` 검사 중단(남은 칸을 재지 않고, 이미 잰 칸만 판정, 더 묻지 않음).
+- 불합격(STEP_FAIL, 모든 칸 판정 뒤 칸마다 물음): `repress` 톡톡 두드려 넣고 다시 측정 / `replace` 빼고 다시 설치 요청(설치 쪽에서 처리, 상태 유지) / `accept` 작업자 승인(상태는 STEP_FAIL, `accepted: true`) / `stop` 남은 질문 중단. 칸의 `cell` 결과는 답을 반영한 뒤 발행합니다.
+- `repress` (두드려 넣기, `tap` 설정):
+  - 평균보다 높은 점(편차 > tolerance)이 있는 칸만 합니다. 낮은 쪽만 벗어난(꺼진) 칸은 두드리지 않고 note "꺼진 블록은 repress 불가 → replace 필요"를 남깁니다.
+  - 가장 높은 측정점 위 `lift_mm`(5 mm)에서 순응제어를 켜고, `depth_mm`(2 mm) 아래까지 `vel`(40 mm/s)로 내려갔다 바로 올라오기를 `count`(5)번 합니다. 그다음 같은 두 점을 다시 재서 판정합니다. 이것이 한 라운드이고 최대 `max_rounds`(3)번 합니다.
+  - 평균(기준 Z)은 다시 계산하지 않고 처음 값을 그대로 씁니다.
+  - 합격하면 PASS(`repressed: true`), 다 해도 안 되면 STEP_FAIL 유지(note), 치는 중 힘 변화가 `max_force_n`(30 N)을 넘으면 즉시 멈추고 `INSERT_FAIL`입니다(다시 묻지 않음).
+  - 결과·CSV: `repressed`, `repress_rounds`, `repress_taps`, `repress_peak_force_n`, `z_before_points_mm`, `z_after_points_mm`. summary: `INSERT_FAIL` 수, `repressed_cells`.
+  - 단단한 바닥 위 나무 젠가는 두드려도 내려가지 않으므로, 시험대에서는 동작·안전(힘 한계)만 확인할 수 있습니다.
+- 설치 결과가 `FAILED`·`SKIPPED`인 칸은 재지 않고 `MISSING`(`missing_source: "install"`)으로 둡니다. 측정으로 젠가가 없다고 본 칸은 `missing_source: "probe"`입니다.
+- 결과·CSV의 `z_contact_points_mm`는 힘이 `contact_n`을 넘은 순간(멈추기 전) 읽은 Z, `sink_points_mm` = z_contact − z(멈추고 0.3 s 뒤 Z)입니다. 블록이 눌려 내려간 양을 보려는 기록이고 판정에는 쓰지 않습니다. summary의 `max_sink_mm`는 그 최댓값입니다.
+- 결과·CSV에 `missing_source`, `install_status`, `operator_action`, `accepted`, `note` 열이 있고, summary에 `stopped`, `stop_reason`, `operator_actions`(선택별 칸 수), `operator_action_cells`, `missing_install`이 있습니다.
+- 답을 받는 방법은 `decision.source` 또는 실행 파라미터 `decision_source`로 정합니다: `terminal`(터미널에서 번호 입력, 기본) / `topic`(/paving/cmd 대기, `timeout_s` 0이면 무한 대기, 넘으면 `on_timeout`) / `auto`(`auto_choices`).
+
+```bash
+ros2 run paving_inspect inspect_node --ros-args -p decision_source:=topic
+ros2 topic pub --once /paving/cmd std_msgs/String "{data: '{\"cmd\": \"inspect_decision\", \"cell_id\": 3, \"alarm\": \"STEP_FAIL\", \"choice\": \"pass\"}'}"
+```
+
+## 처음 실행 순서
+1. 티치펜던트에 닫은 RG2 손가락 끝을 TCP로 등록하고 `robot.tcp_name`에 이름을 적습니다.
+2. 작업 영역: `area`는 저장소 `docs/parts/system/작업맵/AI_절대좌표.json`의 왼쪽 인도 안쪽선(로봇 베이스 기준)으로 채워 두었습니다. 배치는 인도 가운데에 자동으로 놓이고, 넘치면 실행을 거부합니다. 작업맵은 설계값이라 origin 모서리에 손가락을 대서 실제 x, y를 확인하고, `tool_orient`(수직 자세)를 교시합니다.
+3. 기준 측정 (`mode:=calibrate`, SR-F02):
+   1. `calibrate.points_uv` 자리(지금 9번 칸: 도로 쪽 줄 Y≈124, 로봇 쪽)에 기준 젠가를 올바르게 놓고 실행하면 `calibrate.points_uv`에서 윗면 Z(top_z)를 잽니다.
+   2. 터미널에 `기준 젠가를 빼고 Enter (건너뛰려면 s)`가 나오면 젠가를 빼고 Enter를 누릅니다. 같은 자리에서 바닥 Z(floor_z)를 재고(최저 `calibrate.floor_limit_z`), 두께 = top_z − floor_z를 계산합니다. 두께가 `layout.block.thickness`와 1 mm 넘게 다르면 경고합니다.
+   3. 결과(time, top_z, floor_z, thickness, points_uv, tcp_name)를 `calibrate.save_path`(기본 `~/c1_logs/inspect/calibration.yaml`)에 저장합니다. 윗면이나 바닥 측정이 실패하면 저장하지 않습니다.
+   4. 검사에 쓰려면 `judge.calibration_file`에 저장 경로를 넣습니다. 검사 시작 때 그 파일의 top_z로 `judge.target_z`를 덮어쓰고 로그에 남깁니다. 파일을 못 읽으면 경고하고 설정의 target_z를 씁니다. 비워 두면(`""`) 설정의 target_z를 그대로 씁니다.
+4. 먼저 `cells:="[1]"`로 한 칸만 검사해 보고, 전체를 실행합니다.
+
+```bash
+colcon build --packages-select paving_common paving_inspect
+ros2 run paving_inspect inspect_node --ros-args -p mode:=calibrate
+ros2 run paving_inspect inspect_node --ros-args -p cells:="[1]"
+ros2 run paving_inspect inspect_node
+```
+
+## 단위시험 (로봇 없이)
+```bash
+cd ws_cobot1/src
+PYTHONPATH=paving_common:paving_inspect python3 -m pytest -q paving_common/test paving_inspect/test
+```
+
+## 실기에서 확인할 것
+- RG2 DO 번호(닫기 DO1, 열기 DO2)는 구성도 기준이라 실기에서 확인이 필요합니다.
+- `push_force_n` 5 N, `contact_n` 3 N은 시작값입니다. 젠가가 모래에 박히면 줄이고, 접촉을 못 잡으면 `contact_n`을 올립니다.
+- 0·2 mm 받침을 끼운 젠가를 5회씩 재서 캘리퍼스와 비교하고, 반복 오차가 2 mm 허용값보다 충분히 작은지 확인합니다.
