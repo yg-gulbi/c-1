@@ -131,6 +131,9 @@ PLACE_TIMEOUT = 15.0        # 블록 하나 최대 누름 하강 시간 [s]
 PUSH_VEL, PUSH_ACC = 5, 5
 PUSH_STIFFNESS = 200
 PUSH_CONTACT_FORCE = 4     # 3N은 바닥 마찰만으로 벽 전에 멈춤 -> 4N (block_place_rows와 같음)
+# 줄마다 따로 (1~3줄 번호: 접촉 판단 힘 [N]). 없는 줄은 PUSH_CONTACT_FORCE
+#   3줄: 실기에서 X, Y 밀기 모두 덜 밀림 (2026-12-12) -> 자갈 마찰을 벽으로 착각하는 것으로 보고 더 세게
+ROW_PUSH_FORCE = {3: 6.0}
 PUSH_MAX_DIST = 80.0       # 시작점이 놓은 X + SHIFT_DX(60)라 60이면 놓은 X에서 멈춤 -> 20mm 더
 BACKOFF = 3.0
 PUSH_TIMEOUT = 20.0
@@ -466,8 +469,8 @@ def main(args=None):
         return None
 
     # ===================================== 7. 벽까지 밀기 (순응제어 + 접촉 감지 정지) =====================================
-    def push_until_wall(axis, sign, label, max_dist=PUSH_MAX_DIST):
-        """순응제어(밀기 축만 부드럽게)로 axis 방향(sign)으로 천천히 이동, 반력이 PUSH_CONTACT_FORCE 이상 변하면 정지."""
+    def push_until_wall(axis, sign, label, max_dist=PUSH_MAX_DIST, contact_force=PUSH_CONTACT_FORCE):
+        """순응제어(밀기 축만 부드럽게)로 axis 방향(sign)으로 천천히 이동, 반력이 contact_force 이상 변하면 정지."""
         link.checkpoint()
         start_pos, _ = get_current_posx(ref=DR_BASE)
         start = list(start_pos)
@@ -492,13 +495,14 @@ def main(args=None):
             while True:
                 force = get_tool_force(DR_BASE)
                 df = (force[axis] - base_f) if force != -1 else 0.0
-                link.force(abs(df), PUSH_CONTACT_FORCE)
+                link.force(abs(df), contact_force)
 
-                if abs(df) >= PUSH_CONTACT_FORCE:
+                if abs(df) >= contact_force:
                     move_stop()
                     pos, _ = get_current_posx(ref=DR_BASE)
                     hit = pos[axis]
-                    log.info(f"벽 접촉 감지: dF={df:.2f} N, {'XY'[axis]}={hit:.2f}")
+                    log.info(f"벽 접촉 감지: dF={df:.2f} N (기준 {contact_force} N), {'XY'[axis]}={hit:.2f}, "
+                             f"민 거리 {abs(hit - start[axis]):.1f} mm")
                     break
 
                 if check_motion() == 0:
@@ -529,7 +533,7 @@ def main(args=None):
         prog["holding"] = False
         return landed_z
 
-    def push_one(place_x, place_y, shift_dy, landed_z, resume=False):
+    def push_one(place_x, place_y, shift_dy, landed_z, resume=False, contact_force=PUSH_CONTACT_FORCE):
         """1~3줄 밀기: -X 벽까지, (1, 2번) +Y 벽까지. 이어서 하기 때 이것만 다시 해도 됨 (벽에 닿으면 멈춤)."""
         if resume:                                              # 멈춘 자리에서 오므로 수직 상승 먼저
             go_travel(place_x, place_y)
@@ -543,7 +547,7 @@ def main(args=None):
         grip()
         move(place_x + SHIFT_DX, place_y, lift_z)
         move_down(place_x + SHIFT_DX, place_y, push_z)
-        hit_x = push_until_wall(axis=0, sign=-1, label="-X")
+        hit_x = push_until_wall(axis=0, sign=-1, label="-X", contact_force=contact_force)
 
         pos, _ = get_current_posx(ref=DR_BASE)
         move(pos[0] + BACKOFF, pos[1], pos[2], DOWN_VEL, DOWN_ACC)
@@ -554,7 +558,7 @@ def main(args=None):
             # -Y 쪽으로 이동 -> 내림 -> +Y로 벽까지 밀기
             move(place_x, place_y - shift_dy, lift_z)
             move_down(place_x, place_y - shift_dy, push_z)
-            hit_y = push_until_wall(axis=1, sign=+1, label="+Y")
+            hit_y = push_until_wall(axis=1, sign=+1, label="+Y", contact_force=contact_force)
 
             pos, _ = get_current_posx(ref=DR_BASE)
             move(pos[0], pos[1] - BACKOFF, pos[2], DOWN_VEL, DOWN_ACC)
@@ -642,7 +646,11 @@ def main(args=None):
         if row4:
             hit_x, hit_y = push_one_row4(px, py, resume=resume), None
         else:
-            hit_x, hit_y = push_one(px, py, shift_dy, prog["landed"], resume=resume)
+            row_no = n // len(ROW1) + 1                         # 1~3줄
+            force = ROW_PUSH_FORCE.get(row_no, PUSH_CONTACT_FORCE)
+            if force != PUSH_CONTACT_FORCE:
+                log.info(f"{tag}: 이 줄은 밀기 접촉 힘 {force:.1f} N (기본 {PUSH_CONTACT_FORCE} N)")
+            hit_x, hit_y = push_one(px, py, shift_dy, prog["landed"], resume=resume, contact_force=force)
         push_y = (not row4) and shift_dy is not None
         results[n] = (tag, slot, hit_x, hit_y, push_y)
         if hit_x is None or (push_y and hit_y is None):
