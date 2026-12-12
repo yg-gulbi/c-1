@@ -16,7 +16,8 @@ DSR_ROBOT2 노드와 섞이지 않게 **별도 노드를 별도 스레드**에�
   - 공정: ① 적재대 확인(실제 측정) -> ② 평탄화(아직 없음, 건너뜀) -> ③ 블록 설치(실제) -> ④ 단차 검사(아직 없음, 건너뜀)
   - 일시정지/재개: 다음 동작 전에 멈춤 / 정지: 다음 동작 전에 작업 끝냄
   - 비상정지·UI 안전 감시 정지·두산 오류: move_stop + 작업 끝냄
-  - 정지·완료 후 다시 하려면 노드를 다시 실행 (이어서 하기 F14 는 다음 단계)
+  - 이어서 하기 (F14 1단계): 정지/알람 뒤에도 노드가 살아 있고, [시작]을 다시 누르면 끝난 칸은 건너뛰고 이어서 함
+    (노드를 껐다 켜면 처음부터. 파일 저장은 2단계)
   - HMI 연결 신호(heartbeat, E14), 알람 선택(재시도/건너뛰기), 수동 조작(홈/그리퍼)은 아직 안 받음
 """
 import json
@@ -121,11 +122,14 @@ class HmiLink:
         self.log.info(f"[HMI] 명령: {cmd} {c.get('name', c.get('command', ''))}")
         with self.lock:
             s = self.st
-            if cmd == "start" and s["state"] == READY:
+            if cmd == "start" and s["state"] in (READY, STOPPED):
+                s["action"] = "시작" if s["state"] == READY else "이어서 하기 시작"
+                self.stop_reason = None
+                s["alarm"] = None
                 s["state"] = RUNNING
                 self.started.set()
-            elif cmd == "start" and s["state"] in (STOPPED, DONE):
-                s["action"] = "다시 하려면 작업 노드를 다시 실행하세요 (이어서 하기는 아직 없음)"
+            elif cmd == "start" and s["state"] == DONE:
+                s["action"] = "모두 끝났습니다. 새로 하려면 작업 노드를 다시 실행하세요"
             elif cmd == "pause" and s["state"] == RUNNING:
                 s["state"] = PAUSED
                 s["action"] = "일시정지: 지금 동작이 끝나면 멈춥니다"
@@ -171,7 +175,6 @@ class HmiLink:
             self.alarm_id += 1
             self.st["alarm"] = {"id": self.alarm_id, "cell": None, "value": None, "limit": None,
                                 "unit": "", **alarm}
-        self.started.set()              # 시작 대기 중이었으면 풀어서 끝내게
 
     def _call_move_stop(self):
         if self.stop_cli is None or not self.stop_cli.service_is_ready():
@@ -184,10 +187,10 @@ class HmiLink:
 
     # ------------------------------------------------------------------ 작업 -> HMI
     def wait_start(self):
-        """HMI [시작] 을 기다림. 정지가 오면 StopJob."""
+        """HMI [시작] 을 기다림 (처음 + 정지 뒤 이어서 하기). 한 번 쓰면 다음 [시작] 까지 다시 기다림."""
         while not self.started.wait(0.2):
             pass
-        self.checkpoint()
+        self.started.clear()
 
     def checkpoint(self):
         """동작 사이마다 부름: 일시정지면 기다리고, 정지면 StopJob."""

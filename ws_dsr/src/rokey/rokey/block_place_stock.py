@@ -31,8 +31,8 @@ import time
 import rclpy
 import DR_init
 
-from rokey.hmi_link import (HmiLink, NullLink, StopJob, CELL_DOING, CELL_DONE,
-                            RUNNING, STOPPED, DONE)
+from rokey.hmi_link import (HmiLink, NullLink, StopJob, CELL_WAIT, CELL_DOING, CELL_DONE,
+                            STOPPED, DONE)
 
 # ===================================== 0. 로봇 설정 =====================================
 ROBOT_ID = "dsr01"
@@ -388,15 +388,19 @@ def main(args=None):
             landed = get_current_posx(ref=DR_BASE)[0][2]
         return landed
 
+    prog = {"holding": False}            # 이어서 하기용 진행 상황 (9. 작업에서 채움)
+
     slot_state = {"next": 0,
                   "count": [0] * len(SLOTS),                # 칸마다 남은 개수 (시작 측정으로 채움)
                   "top": [None] * len(SLOTS),               # 칸마다 지금 맨 위 윗면 Z (다문 그리퍼 기준)
                   "why": [None] * len(SLOTS)}               # 칸을 뺀 이유
 
-    def count_stock():
-        """시작할 때 한 번만: 4칸을 차례로 눌러서 칸마다 개수와 맨 위 윗면 Z를 잰다."""
+    def count_stock(expects):
+        """4칸을 차례로 눌러서 칸마다 개수와 맨 위 윗면 Z를 잰다 (처음 시작 + 이어서 하기 때마다).
+        expects: 칸마다 예상 개수 -> 측정 시작 높이. 이어서 할 때는 누가 채웠을 수 있으니 MAX_STACK 으로."""
         for i, (x, y) in enumerate(SLOTS):
-            expect = STACK_INIT[i]
+            expect = expects[i]
+            slot_state["count"][i], slot_state["top"][i], slot_state["why"][i] = 0, None, None
             log.info(f"--- 적재대 {i + 1}번 칸 ({x:.2f}, {y:.2f}) 윗면 측정, 예상 {expect}개 ---")
             link.stock(current=i, measuring=True)
             link.action(f"적재대 {i + 1}번 기둥 높이 측정")
@@ -448,7 +452,7 @@ def main(args=None):
             release(PICK_OPEN_WAIT)                             # 끝까지 벌어질 때까지 기다림
             move_down(x, y, grip_z, rz=RZ_PICK)
             grip()
-            move(x, y, TRAVEL_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
+            prog["holding"] = True                              # 여기서부터 블록을 들고 있음 (이어서 하기용)
 
             slot_state["next"] = (i + 1) % n
             slot_state["count"][i] -= 1
@@ -457,6 +461,7 @@ def main(args=None):
                        failed=False, current=-1, nxt=slot_state["next"])
             log.info(f"[재고] {i + 1}번 칸에서 잡았습니다 -> 이 칸 {slot_state['count'][i]}개 남음 / "
                      f"전체 남은 개수 {slot_state['count']} (합계 {sum(slot_state['count'])}개)")
+            move(x, y, TRAVEL_Z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
             return i + 1
         return None
 
@@ -514,13 +519,20 @@ def main(args=None):
         return hit
 
     # ===================================== 8. 블록 1개 놓기 (1~3줄) =====================================
-    def place_one(place_x, place_y, shift_dy):
+    def place_one(place_x, place_y):
+        """1~3줄 놓기: 놓는 위치 위 -> 누름 하강 -> 벌리기. 반환: 실제로 놓인 Z."""
         go_travel(place_x, place_y)                             # 원래 자세로 돌려서 놓는 위치 위로
         move(place_x, place_y, PLACE_Z + APPROACH_DZ)
         link.phase("내려놓기")
         landed_z = place_down(place_x, place_y, PLACE_Z)       # 자갈에 닿을 때까지 누름 하강
         release()
+        prog["holding"] = False
+        return landed_z
 
+    def push_one(place_x, place_y, shift_dy, landed_z, resume=False):
+        """1~3줄 밀기: -X 벽까지, (1, 2번) +Y 벽까지. 이어서 하기 때 이것만 다시 해도 됨 (벽에 닿으면 멈춤)."""
+        if resume:                                              # 멈춘 자리에서 오므로 수직 상승 먼저
+            go_travel(place_x, place_y)
         # 밀기 높이도 실제로 놓인 높이 기준 (자갈 때문에 블록이 PLACE_Z보다 높거나 낮게 놓일 수 있음)
         push_z = landed_z + LIFT_DZ - PUSH_DOWN_DZ
         lift_z = landed_z + LIFT_DZ
@@ -552,14 +564,21 @@ def main(args=None):
 
     # ===================================== 8-1. 4줄 블록 1개 놓기 (block_place_only.py 위치 + X 밀기) =====================================
     def place_one_row4(place_x, place_y):
+        """4줄 놓기. 반환: 실제로 놓인 Z."""
         go_travel(place_x, place_y)
         move(place_x, place_y, ROW4_PLACE_Z + APPROACH_DZ)
         link.phase("내려놓기")
         landed_z = place_down(place_x, place_y, ROW4_PLACE_Z)  # 자갈에 닿을 때까지 누름 하강
         release()
-        link.phase("누르기")
+        prog["holding"] = False
         move(place_x, place_y, landed_z + APPROACH_DZ, DOWN_VEL, DOWN_ACC)
+        return landed_z
 
+    def push_one_row4(place_x, place_y, resume=False):
+        """4줄 밀기: 뒤쪽에서 -X 로 당기듯 밀기."""
+        link.phase("누르기")
+        if resume:                                              # 멈춘 자리에서 오므로 수직 상승 먼저
+            go_travel(place_x, place_y)
         pull_y = place_y + ROW4_PULL_DY
         grip()
         move(ROW4_PULL_X, pull_y, ROW4_PULL_Z + APPROACH_DZ)
@@ -581,69 +600,141 @@ def main(args=None):
         for c, (x4, y4) in enumerate(ROW4):
             jobs.append((f"4줄 {c + 1}번", x4, y4, None, True))
 
-    results = []
-    stopped = False
+    # 진행 상황 (이어서 하기용). 정지해도 노드가 살아 있는 동안 유지됨
+    prog["done"] = [False] * len(jobs)   # 칸마다 끝났는지
+    prog["cur"] = None                   # 하던 칸 (0부터), 없으면 None
+    prog["step"] = None                  # 하던 칸의 단계: "pick" | "place" | "push"
+    prog["landed"] = None                # 하던 칸 블록이 실제로 놓인 Z (밀기 다시 할 때)
+    prog["measured"] = False             # 적재대를 한 번이라도 다 쟀는지
+    results = {}                         # 칸 번호 -> (tag, 잡은 적재대 칸, X접촉, Y접촉, Y밀기 여부)
+
+    def do_cell(n, resume=False):
+        """n번째 블록: 집기 -> 놓기 -> 밀기. 이어서 할 때는 들고 있으면 집기를, 놓았으면 놓기까지 건너뜀."""
+        tag, px, py, shift_dy, row4 = jobs[n]
+        prog["cur"] = n
+        log.info(f"===== {tag}: 놓는 위치 ({px:.2f}, {py:.2f})" + (" (이어서)" if resume else "") + " =====")
+        link.cell(n, CELL_DOING, "집기")
+
+        slot = results.get(n, (None, None))[1]
+        if prog["step"] != "push" and not prog["holding"]:
+            prog["step"] = "pick"
+            link.action(f"{n + 1}번 칸 ({tag}): 적재대에서 집기")
+            slot = pick_block()
+            if slot is None:
+                log.error("적재대 4칸이 모두 비었거나 측정 실패 -> 작업 멈춤")
+                for k, why in enumerate(slot_state["why"]):
+                    log.error(f"  {k + 1}번 칸: {why or '다 가져감'}")
+                link.alarm("NO_STOCK", f"적재대가 비었거나 측정 실패: {sum(prog['done'])}개 놓고 멈춤. "
+                                       f"블록을 채운 뒤 [정지] -> [시작]으로 이어서 하기 (적재대를 다시 잼)")
+                raise StopJob("적재대 빔")
+            log.info(f"{tag}: 적재대 {slot}번 칸에서 잡음")
+            results[n] = (tag, slot, None, None, False)
+
+        if prog["step"] != "push":
+            prog["step"] = "place"
+            link.phase("이동", f"{n + 1}번 칸 ({tag}): 놓는 위치로 이동"
+                       + (" (들고 있던 블록)" if resume else ""))
+            prog["landed"] = place_one_row4(px, py) if row4 else place_one(px, py)
+            prog["step"] = "push"
+            resume = False                                      # 놓기까지 이어서 했으면 밀기는 평소대로
+
+        link.action(f"{n + 1}번 칸 ({tag}): 밀기" + (" (다시)" if resume else ""))
+        if row4:
+            hit_x, hit_y = push_one_row4(px, py, resume=resume), None
+        else:
+            hit_x, hit_y = push_one(px, py, shift_dy, prog["landed"], resume=resume)
+        push_y = (not row4) and shift_dy is not None
+        results[n] = (tag, slot, hit_x, hit_y, push_y)
+        if hit_x is None or (push_y and hit_y is None):
+            log.error(f"{tag}: 벽/블록에 닿지 않은 밀기가 있음 (위 로그 확인)")
+            link.action(f"{n + 1}번 칸 ({tag}): 밀기에서 벽/블록에 안 닿음 (로그 확인)")
+
+        prog["done"][n] = True
+        prog["cur"], prog["step"], prog["landed"] = None, None, None
+        link.cell(n, CELL_DONE, "")
+        link.force(0.0)
+
+    def run_job(first):
+        """처음 시작 또는 이어서 하기. 끝난 칸은 건너뛴다."""
+        if not first:
+            go_travel(*get_current_posx(ref=DR_BASE)[0][:2])    # 멈춘 자리에서 수직으로 먼저 올라감
+
+        # 1) 멈춘 칸이 블록을 들고 있었거나 밀기 중이었으면 그것부터 끝냄
+        if prog["cur"] is not None and (prog["holding"] or prog["step"] == "push"):
+            link.stage(2, "③ 블록 설치 (멈춘 칸 이어서)")
+            do_cell(prog["cur"], resume=True)
+
+        # 2) 적재대 확인: 처음엔 예상 개수로, 이어서 할 때는 누가 채웠을 수 있으니 다시 잼 (최대 높이에서 시작)
+        expects = STACK_INIT if first else [MAX_STACK] * len(SLOTS)
+        log.info(f"적재대 {'예상 ' + str(STACK_INIT) if first else '다시 측정'}, 남은 블록 "
+                 f"{prog['done'].count(False)}개 / 이동 높이 Z={TRAVEL_Z:.2f}, 측정 하한 Z={PROBE_MIN_Z:.2f}")
+        link.stage(0, "① 적재대 확인" if first else "① 적재대 다시 확인 (이어서 하기)")
+        count_stock(expects)
+        prog["measured"] = True
+        have, need = sum(slot_state["count"]), prog["done"].count(False)
+        link.stage_done(0, f"적재대 확인 완료: {have}개 (필요 {need}개)")
+        if have < need:
+            log.warn(f"적재대 블록({have}개)이 남은 개수({need}개)보다 적음 -> 있는 만큼 놓고 멈춤")
+        link.stage(1)
+        link.stage_done(1, "② 바닥 평탄화: 아직 로봇 노드에 없음 -> 건너뜀")
+
+        # 3) 남은 칸
+        link.stage(2, "③ 블록 설치")
+        for n in range(len(jobs)):
+            if not prog["done"][n]:
+                do_cell(n)
+        link.stage_done(2)
+        link.stage(3)
+        link.stage_done(3, "④ 단차 검사: 아직 로봇 노드에 없음 -> 건너뜀")
+        go_travel(*get_current_posx(ref=DR_BASE)[0][:2])        # 끝나면 이동 높이로
+
+    def resume_point():
+        """HMI 안내: '이어서: <단계> n번 칸부터'."""
+        if prog["cur"] is not None:
+            return {"stage": 2, "cell": prog["cur"] + 1}
+        if not prog["measured"]:
+            return {"stage": 0, "cell": None}
+        nxt = next((k for k, d in enumerate(prog["done"]) if not d), None)
+        return None if nxt is None else {"stage": 2, "cell": nxt + 1}
+
+    first = True
     try:
         if wait_hmi:
             log.info("HMI [시작]을 기다리는 중 ...")
-        link.wait_start()
-        log.info(f"적재대 {STACK_INIT} = {sum(STACK_INIT)}개, 놓을 블록 {len(jobs)}개 / "
-                 f"이동 높이 Z={TRAVEL_Z:.2f}, 측정 하한 Z={PROBE_MIN_Z:.2f}")
-        link.stage(0, "① 적재대 확인")
-        count_stock()                                           # 처음 한 번만 4칸 높이 측정
-        have = sum(slot_state["count"])
-        link.stage_done(0, f"적재대 확인 완료: {have}개 (필요 {len(jobs)}개)")
-        if have < len(jobs):
-            log.warn(f"적재대 블록({have}개)이 놓을 개수({len(jobs)}개)보다 적음 -> 있는 만큼만 놓음")
-        link.stage(1)
-        link.stage_done(1, "② 바닥 평탄화: 아직 로봇 노드에 없음 -> 건너뜀")
-        link.stage(2, "③ 블록 설치")
-        for n, (tag, px, py, shift_dy, row4) in enumerate(jobs):
-            log.info(f"===== {tag}: 놓는 위치 ({px:.2f}, {py:.2f}) =====")
-            link.cell(n, CELL_DOING, "집기")
-            link.action(f"{n + 1}번 칸 ({tag}): 적재대에서 집기")
-
-            slot = pick_block()
-            if slot is None:
-                log.error("적재대 4칸이 모두 비었거나 측정 실패 -> 작업 중단")
-                for k, why in enumerate(slot_state["why"]):
-                    log.error(f"  {k + 1}번 칸: {why or '다 가져감'}")
-                link.alarm("NO_STOCK", f"적재대가 비었거나 측정 실패: {n}개 놓고 중단. 블록을 채운 뒤 작업 노드를 다시 실행")
-                stopped = True
+        while True:
+            link.wait_start()
+            link.update(resume=None)
+            try:
+                run_job(first)
+                first = False
+                log.info(f"===== 완료: {sum(prog['done'])} / {len(jobs)}개 =====")
+                for n in sorted(results):
+                    tag, slot, hx, hy, py_ = results[n]
+                    log.info(f"{tag}: {slot}번 칸, X접촉={hx}" + (f", Y접촉={hy}" if py_ else ""))
+                link.finish(DONE, f"완료: {sum(prog['done'])} / {len(jobs)}개 놓음")
                 break
-            log.info(f"{tag}: 적재대 {slot}번 칸에서 잡음")
-            link.phase("이동", f"{n + 1}번 칸 ({tag}): 놓는 위치로 이동 (적재대 {slot}번 칸에서 잡음)")
+            except (StopJob, Exception) as e:
+                first = first and not prog["measured"]          # 적재대를 다 쟀으면 다음은 '이어서'
+                if not isinstance(e, StopJob):
+                    log.error(f"작업 중 오류: {e}")
+                    link.alarm("ROBOT_ERROR", f"작업 중 오류: {e}. 원인 확인 후 [정지] -> [시작]으로 이어서 하기")
+                state = ("블록 들고 있음" if prog["holding"] else
+                         "놓은 뒤 밀기 전/중" if prog["step"] == "push" else "")
+                log.warn(f"작업 멈춤: {e} ({sum(prog['done'])} / {len(jobs)}개 놓음"
+                         + (f", {prog['cur'] + 1}번 칸 {state}" if state else "") + ")")
+                if prog["cur"] is not None and not state:
+                    link.cell(prog["cur"], CELL_WAIT, "")       # 집기 전에 멈춘 칸은 처음부터 다시
+                    prog["cur"], prog["step"] = None, None
+                link.finish(STOPPED, f"{e}: {sum(prog['done'])} / {len(jobs)}개 놓고 멈춤"
+                            + (f" ({prog['cur'] + 1}번 칸 {state})" if state else "")
+                            + ". [시작]을 누르면 이어서 합니다")
+                link.update(resume=resume_point())
+                if not use_hmi:
+                    break
+                log.info("HMI [시작]을 누르면 이어서 합니다 (끝내려면 Ctrl+C)")
 
-            if row4:
-                hit_x, hit_y = place_one_row4(px, py), None
-            else:
-                hit_x, hit_y = place_one(px, py, shift_dy)
-            push_y = (not row4) and shift_dy is not None
-            results.append((tag, slot, hit_x, hit_y, push_y))
-            if hit_x is None or (push_y and hit_y is None):
-                log.error(f"{tag}: 벽/블록에 닿지 않은 밀기가 있음 (위 로그 확인)")
-                link.action(f"{n + 1}번 칸 ({tag}): 밀기에서 벽/블록에 안 닿음 (로그 확인)")
-            link.cell(n, CELL_DONE, "")
-            link.force(0.0)
-
-        if not stopped:
-            link.stage_done(2)
-            link.stage(3)
-            link.stage_done(3, "④ 단차 검사: 아직 로봇 노드에 없음 -> 건너뜀")
-        go_travel(*get_current_posx(ref=DR_BASE)[0][:2])        # 끝나면 이동 높이로
-        log.info(f"===== 완료: {len(results)} / {len(jobs)}개 =====")
-        for tag, slot, hx, hy, py_ in results:
-            log.info(f"{tag}: {slot}번 칸, X접촉={hx}" + (f", Y접촉={hy}" if py_ else ""))
-        link.finish(STOPPED if stopped else DONE, f"완료: {len(results)} / {len(jobs)}개 놓음")
-
-    except StopJob as e:
-        log.warn(f"HMI 에서 작업을 멈춤: {e} ({len(results)} / {len(jobs)}개 놓음)")
-        link.finish(STOPPED, f"{e}: {len(results)} / {len(jobs)}개 놓고 멈춤. 다시 하려면 작업 노드를 다시 실행")
     except KeyboardInterrupt:
         log.info("Program Stopped")
-    except Exception as e:
-        log.error(f"작업 중 오류: {e}")
-        link.alarm("ROBOT_ERROR", f"작업 중 오류: {e}. 로그 확인 후 작업 노드를 다시 실행")
     finally:
         try:
             if use_hmi and wait_hmi:
@@ -655,7 +746,6 @@ def main(args=None):
         link.close()
         node.destroy_node()
         rclpy.shutdown()
-
 
 if __name__ == "__main__":
     main()
