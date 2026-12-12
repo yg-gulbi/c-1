@@ -12,6 +12,7 @@ Doosan M0609 + RG2, ROS2 Jazzy (DSR_ROBOT2)
   2) 그리퍼 벌림 -> 그 칸 윗면 - grip_depth(기본 27.27mm, -p grip_depth:=값 으로 조정)까지 내려가 잡기 -> TRAVEL_Z로 상승
   3) 다시 재지 않고, 그 칸 윗면을 BLOCK_H(15mm) 낮춰 둠 (다음 층)
 놓기 (기존 block_place_rows.py와 같음): 그리퍼를 원래 자세로 돌려서
+  (자갈 위라서 내려놓을 때는 윗면 측정처럼 순응 상태로 천천히 눌러 바닥에 닿으면 멈추고 놓음)
   1~3줄: 놓기 -> -X 밀기 -> (1, 2번) +Y 밀기 / 4줄: block_place_only.py 위치, -X만 밀기
 
 실행:
@@ -109,11 +110,19 @@ DOWN_STX = [3000, 3000, 1000, 200, 200, 200]
 DOWN_CONTACT_FZ = 8.0
 Z_TOL = 0.5
 
+# ---------- 놓기 누름 하강 (자갈 위: 바닥 높이가 일정하지 않음, 윗면 측정과 같은 방식) ----------
+PLACE_CLEAR_DZ = 15.0       # 놓는 높이보다 이만큼 위에서 누름 하강 시작 [mm] (자갈이 높게 깔린 곳 대비)
+PLACE_MAX_SINK = 15.0       # 놓는 높이보다 이만큼 더 내려가도 안 닿으면 그 자리에서 놓음 [mm]
+PLACE_VEL = 10.0            # 누름 하강 속도 [mm/s]
+PLACE_CONTACT_FORCE = 3.0   # 반력이 이만큼 늘면 바닥(자갈)에 닿음 [N] (블록을 든 채라 측정 때 2N보다 조금 크게)
+PLACE_STIFF_Z = 500.0       # 누름 하강 중 Z 강성 [N/m]
+PLACE_TIMEOUT = 15.0        # 블록 하나 최대 누름 하강 시간 [s]
+
 # ---------- 벽까지 밀기 ----------
 PUSH_VEL, PUSH_ACC = 5, 5
 PUSH_STIFFNESS = 200
-PUSH_CONTACT_FORCE = 3
-PUSH_MAX_DIST = 60.0
+PUSH_CONTACT_FORCE = 4     # 3N은 바닥 마찰만으로 벽 전에 멈춤 -> 4N (block_place_rows와 같음)
+PUSH_MAX_DIST = 80.0       # 시작점이 놓은 X + SHIFT_DX(60)라 60이면 놓은 X에서 멈춤 -> 20mm 더
 BACKOFF = 3.0
 PUSH_TIMEOUT = 20.0
 
@@ -302,6 +311,56 @@ def main(args=None):
             move(x, y, start_z, DOWN_VEL, DOWN_ACC, rz=RZ_PICK)
         return top, why
 
+    def place_down(x, y, z_nom):
+        """
+        블록을 든 채로 (x, y)에서 순응 상태로 천천히 내려가다 반력이 PLACE_CONTACT_FORCE 늘면 멈춘다 (probe_top과 같은 방식).
+        z_nom(티칭한 놓는 높이) + PLACE_CLEAR_DZ 에서 시작, z_nom - PLACE_MAX_SINK 까지.
+        반환: 멈춘 Z (닿은 높이, 안 닿았으면 하한 Z). 멈춘 자리에 그대로 있음 (아직 놓지 않음).
+        """
+        start_z = z_nom + PLACE_CLEAR_DZ
+        min_z = z_nom - PLACE_MAX_SINK
+        move(x, y, start_z, DOWN_VEL, DOWN_ACC)
+        wait(0.3)                                               # 멈춘 상태의 힘을 기준으로 (블록 무게 포함)
+        f0 = [v for v in (tool_fz() for _ in range(3)) if v is not None]
+        if not f0:
+            log.warn("놓기: 툴 힘 값을 읽지 못함 -> 기존 방식(move_down)으로 놓음")
+            move_down(x, y, z_nom)
+            return get_current_posx(ref=DR_BASE)[0][2]
+        f0 = sum(f0) / len(f0)
+
+        log.info(f"놓기 누름 하강 -> Z {start_z:.2f} 에서 최대 {min_z:.2f} 까지 (기준 Z {z_nom:.2f})")
+        landed = None
+        set_ref_coord(DR_BASE)
+        task_compliance_ctrl(stx=[3000, 3000, PLACE_STIFF_Z, 200, 200, 200])
+        try:
+            wait(0.2)
+            amovel(posx(x, y, min_z, RX, RY, RZ), vel=PLACE_VEL, acc=PLACE_VEL * 4,
+                   ref=DR_BASE, mod=DR_MV_MOD_ABS)
+            t0 = time.monotonic()
+            while True:
+                f = tool_fz()
+                if f is not None and abs(f - f0) >= PLACE_CONTACT_FORCE:
+                    move_stop(DR_SSTOP)
+                    wait(0.3)                                   # 멈춘 뒤 안정화
+                    landed = get_current_posx(ref=DR_BASE)[0][2]
+                    log.info(f"  바닥 닿음: 반력 {abs(f - f0):.2f} N, Z {landed:.2f} (기준 대비 {landed - z_nom:+.2f})")
+                    break
+                if time.monotonic() - t0 > 0.5 and check_motion() == 0:
+                    log.warn(f"  Z {min_z:.2f} 까지 내려가도 안 닿음 -> 여기서 놓음")
+                    break
+                if time.monotonic() - t0 >= PLACE_TIMEOUT:
+                    move_stop(DR_SSTOP)
+                    log.warn(f"  {PLACE_TIMEOUT:.0f}s 안에 안 닿음 -> 여기서 놓음")
+                    break
+                time.sleep(0.02)
+        finally:
+            wait(0.2)
+            release_compliance_ctrl()
+            set_ref_coord(DR_BASE)
+        if landed is None:
+            landed = get_current_posx(ref=DR_BASE)[0][2]
+        return landed
+
     slot_state = {"next": 0,
                   "count": [0] * len(SLOTS),                # 칸마다 남은 개수 (시작 측정으로 채움)
                   "top": [None] * len(SLOTS),               # 칸마다 지금 맨 위 윗면 Z (다문 그리퍼 기준)
@@ -421,11 +480,12 @@ def main(args=None):
     def place_one(place_x, place_y, shift_dy):
         go_travel(place_x, place_y)                             # 원래 자세로 돌려서 놓는 위치 위로
         move(place_x, place_y, PLACE_Z + APPROACH_DZ)
-        move_down(place_x, place_y, PLACE_Z)
+        landed_z = place_down(place_x, place_y, PLACE_Z)       # 자갈에 닿을 때까지 누름 하강
         release()
 
-        push_z = PLACE_Z + LIFT_DZ - PUSH_DOWN_DZ
-        lift_z = PLACE_Z + LIFT_DZ
+        # 밀기 높이도 실제로 놓인 높이 기준 (자갈 때문에 블록이 PLACE_Z보다 높거나 낮게 놓일 수 있음)
+        push_z = landed_z + LIFT_DZ - PUSH_DOWN_DZ
+        lift_z = landed_z + LIFT_DZ
 
         # 들고 -> 오므리고 -> +X 쪽으로 이동 -> 내림 -> -X로 벽(앞줄 블록)까지 밀기
         move(place_x, place_y, lift_z, DOWN_VEL, DOWN_ACC)
@@ -455,9 +515,9 @@ def main(args=None):
     def place_one_row4(place_x, place_y):
         go_travel(place_x, place_y)
         move(place_x, place_y, ROW4_PLACE_Z + APPROACH_DZ)
-        move_down(place_x, place_y, ROW4_PLACE_Z)
+        landed_z = place_down(place_x, place_y, ROW4_PLACE_Z)  # 자갈에 닿을 때까지 누름 하강
         release()
-        move(place_x, place_y, ROW4_PLACE_Z + APPROACH_DZ, DOWN_VEL, DOWN_ACC)
+        move(place_x, place_y, landed_z + APPROACH_DZ, DOWN_VEL, DOWN_ACC)
 
         pull_y = place_y + ROW4_PULL_DY
         grip()
