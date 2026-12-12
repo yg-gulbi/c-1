@@ -132,8 +132,9 @@ PUSH_VEL, PUSH_ACC = 5, 5
 PUSH_STIFFNESS = 200
 PUSH_CONTACT_FORCE = 4     # 3N은 바닥 마찰만으로 벽 전에 멈춤 -> 4N (block_place_rows와 같음)
 # 줄마다 따로 (1~3줄 번호: 접촉 판단 힘 [N]). 없는 줄은 PUSH_CONTACT_FORCE
-#   3줄: 실기에서 X, Y 밀기 모두 덜 밀림 (2026-12-12) -> 자갈 마찰을 벽으로 착각하는 것으로 보고 더 세게
-ROW_PUSH_FORCE = {3: 6.0}
+#   3줄: 실기에서 X, Y 밀기 모두 덜 밀림 (자갈 없을 때도) -> 6N으로 올리니 잘 밀림 (2026-12-12)
+#   1, 2줄도 같은 값으로 맞춤 (4줄은 밀기 방식이 달라 PUSH_CONTACT_FORCE 4N 그대로)
+ROW_PUSH_FORCE = {1: 6.0, 2: 6.0, 3: 6.0}
 PUSH_MAX_DIST = 80.0       # 시작점이 놓은 X + SHIFT_DX(60)라 60이면 놓은 X에서 멈춤 -> 20mm 더
 BACKOFF = 3.0
 PUSH_TIMEOUT = 20.0
