@@ -35,7 +35,7 @@ HMI와 작업 노드를 한 번에 띄우기 (`ws_dsr/src/rokey/launch/block_pla
 cd ~/ws_cobot_pjt/c-1/ws_cobot1 && colcon build --packages-select paving_hmi   # 처음 한 번
 cd ~/ws_cobot_pjt/c-1/ws_dsr && colcon build --packages-select rokey
 source ~/ws_cobot_pjt/c-1/ws_dsr/install/setup.bash && source ~/ws_cobot_pjt/c-1/ws_cobot1/install/setup.bash
-ros2 launch rokey block_place_hmi.launch.py                    # bringup은 따로 켜 둔 상태
+ros2 launch rokey block_place_hmi.launch.py                    # bringup은 따로 켜 둔 상태, 관제 웹(8000)도 같이
 ros2 launch rokey block_place_hmi.launch.py bringup:=true      # bringup(real)까지 같이, 작업 노드는 15초 뒤
 ```
 
