@@ -67,3 +67,33 @@ def test_boundary_inclusive_setting():
     assert judge_block([122.0, 118.0], T, 2.0, MISS, target_z=T, inclusive=True)[0] == PASS
     assert judge_block([122.0, 118.0], T, 2.0, MISS, target_z=T, inclusive=False)[0] == STEP_FAIL
     assert judge_block([121.9, 118.1], T, 2.0, MISS, target_z=T, inclusive=False)[0] == PASS
+
+
+def test_tilt_fails_even_when_both_points_near_mean():
+    from paving_inspect.step_eval import block_tilt, fail_reason
+    zs = [-9.68, -12.58]                       # 12-12 실기 3번 칸: 평균 -10.67 ±2 안이지만 2.9 mm 기울어짐
+    st, worst, mean, states = judge_block(zs, -10.671, 2.0, 8.0, -11.55, True, tilt_tol=2.0)
+    assert states == ['PASS', 'PASS'] and st == 'STEP_FAIL'
+    assert abs(block_tilt(zs, states) - 2.9) < 1e-9 and fail_reason(states, 2.9, 2.0) == 'tilt'
+    assert judge_block(zs, -10.671, 2.0, 8.0, -11.55, True, tilt_tol=None)[0] == 'PASS'   # 끄면 기존 동작
+
+
+def test_small_tilt_passes_and_reasons():
+    from paving_inspect.step_eval import fail_reason
+    assert judge_block([-10.0, -11.4], -10.6, 2.0, 8.0, -11.55, True, tilt_tol=2.0)[0] == 'PASS'
+    assert fail_reason(['STEP_FAIL', 'PASS'], 3.0, 2.0) == 'step+tilt'
+    assert fail_reason(['STEP_FAIL', 'PASS'], 1.0, 2.0) == 'step'
+
+
+def test_neighbor_eval_farther_cell_fails():
+    from paving_inspect.step_eval import neighbor_eval, neighbors_of
+    pos = {9: (0, 0), 10: (0, 1), 11: (0, 2), 12: (0, 3), 8: (1, 0)}
+    assert neighbors_of(9, pos) == [8, 10] and neighbors_of(11, pos) == [10, 12]
+    h = {9: -6.0, 10: -8.33, 11: -8.0, 12: -7.9, 8: None}       # 8번 빈칸 → 비교 제외
+    ref = -7.5
+    f9 = neighbor_eval(9, h, pos, ref, 2.0)
+    f10 = neighbor_eval(10, h, pos, ref, 2.0)
+    assert f9[0] and f9[3] and f9[2] == ['칸 10과 2.33 mm'] and abs(f9[1] - 2.33) < 1e-9
+    assert not f10[0]                                        # 평균에 더 가까운 쪽은 통과
+    assert not neighbor_eval(9, h, pos, ref, 0)[0]           # 0 이면 끔
+    assert not neighbor_eval(9, h, pos, ref, 2.5)[0]

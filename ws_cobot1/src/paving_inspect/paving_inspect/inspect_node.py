@@ -41,11 +41,13 @@ def run_calibrate(robot, cfg, log):
 
     # 1) 기준 젠가 윗면
     log.info('1/2 기준 젠가 윗면 측정')
-    top_z = measure_points(robot, frame, pts, c['start_z'], c['limit_z'], orient, cfg['probe'], log.info)
+    hs = cfg['judge'].get('height_source', 'contact')
+    log.info(f'높이 기준: {hs} (contact = 닿는 순간 Z, settled = 멈춘 뒤 Z; 검사 판정과 같게)')
+    top_z = measure_points(robot, frame, pts, c['start_z'], c['limit_z'], orient, cfg['probe'], log.info, hs)
     if top_z is None:
         log.error('윗면 측정 실패: 접촉이 없었습니다. 보정 값을 저장하지 않습니다 (SR-F02)')
         return None
-    log.info(f'윗면 top_z = {top_z:.3f} mm')
+    log.info(f'윗면 top_z = {top_z:.3f} mm ({hs})')
 
     # 2) 바닥 (기준 젠가를 뺀 뒤)
     prompt = '기준 젠가를 빼고 Enter (건너뛰려면 s): '
@@ -60,7 +62,7 @@ def run_calibrate(robot, cfg, log):
     else:
         log.info('2/2 바닥 측정')
         floor_z = measure_points(robot, frame, pts, c['start_z'], c.get('floor_limit_z', -50.0), orient,
-                                 cfg['probe'], log.info)
+                                 cfg['probe'], log.info, hs)
         if floor_z is None:
             log.error('바닥 측정 실패: 접촉이 없었습니다. 보정 값을 저장하지 않습니다 (SR-F02)')
             return None
@@ -142,8 +144,8 @@ def main(args=None):
             log.info(why)
         else:
             log.warn(why)  # 파일을 지정했는데 못 읽음
-        log.info(f"판정: target_z {cfg['judge']['target_z']}, tolerance ±{cfg['judge']['tolerance']}, "
-                 f"기준 {cfg['judge'].get('reference', 'mean')}, 경계 포함 {cfg['judge'].get('boundary_inclusive', True)}")
+        log.info(f"판정: 높이 {cfg['judge'].get('height_source', 'contact')}, target_z {cfg['judge']['target_z']}, tolerance ±{cfg['judge']['tolerance']}, "
+                 f"기울기 허용 {cfg['judge'].get('tilt_tol_mm', 2.0)}, 이웃 허용 {cfg['judge'].get('neighbor_tol_mm', 2.0)}, 기준 {cfg['judge'].get('reference', 'mean')}, 경계 포함 {cfg['judge'].get('boundary_inclusive', True)}")
 
         ids = [i for i in cells if i > 0] or None
 
@@ -154,7 +156,16 @@ def main(args=None):
             extra = f", 작업자 {res['operator_action']}" if res.get('operator_action') else ''
             if res.get('missing_source') == 'install':
                 extra += f", 설치 {res['install_status']}"
-            log.info(f"칸 {res['cell_id']}: {res['status']} 최대편차 {res['worst_dev_mm']} mm (기준 {res['ref_z_mm']}){extra}")
+            if res.get('fail_reason'):
+                extra = f", 사유 {res['fail_reason']}" + extra
+            log.info(f"칸 {res['cell_id']}: {res['status']} 최대편차 {res['worst_dev_mm']} mm, "
+                     f"기울기 {res.get('tilt_mm')} mm (기준 {res['ref_z_mm']}){extra}")
+            if res.get('neighbor_detail'):
+                log.info(f"  칸 {res['cell_id']} 이웃 높이차: {', '.join(res['neighbor_detail'])}")
+            for d in res.get('repress_detail') or []:
+                log.info(f"  칸 {res['cell_id']} 두드리기 {d}")
+            if res.get('note'):
+                log.info(f"  칸 {res['cell_id']} 메모: {res['note']}")
 
         def measured(cid, zs):
             msg = String()
@@ -188,11 +199,14 @@ def main(args=None):
         msg.data = json.dumps({'type': 'summary', **summary, 'csv': path}, ensure_ascii=False)
         pub.publish(msg)
         log.info(f'검사 요약 {summary}, 기록 {path}')
+    except KeyboardInterrupt:
+        log.warn('Ctrl+C: 검사 중단, 결과 저장 안 됨. 진행 중이던 비동기 이동은 멈추지 않을 수 있으니 펜던트에서 정지 상태 확인')
     except Exception as e:
         log.error(f'검사 중단: {e}')
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

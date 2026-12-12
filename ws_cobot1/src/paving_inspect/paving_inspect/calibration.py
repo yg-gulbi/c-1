@@ -14,8 +14,9 @@ import yaml
 THICKNESS_WARN_MM = 1.0
 
 
-def measure_points(robot, frame, points_uv, z_start, z_limit, orient, probe_cfg, log=None):
-    """points_uv 마다 접촉 측정. 모두 성공하면 평균 Z, 하나라도 실패하면 None (SR-F02)."""
+def measure_points(robot, frame, points_uv, z_start, z_limit, orient, probe_cfg, log=None, height_source='settled'):
+    """points_uv 마다 접촉 측정. 모두 성공하면 평균 Z, 하나라도 실패하면 None (SR-F02).
+    height_source='contact' 면 닿는 순간 Z(없으면 멈춘 뒤 Z)를 쓴다 — 검사 판정(judge.height_source)과 맞춘다."""
     zs = []
     for u, v in points_uv:
         x, y = frame.to_base(u, v)
@@ -24,7 +25,8 @@ def measure_points(robot, frame, points_uv, z_start, z_limit, orient, probe_cfg,
             log(f'측정점 (u={u}, v={v}) → {r}')
         if not r.ok:
             return None
-        zs.append(r.z)
+        zc = getattr(r, 'z_contact', None)
+        zs.append(zc if height_source == 'contact' and zc is not None else r.z)
     return sum(zs) / len(zs) if zs else None
 
 

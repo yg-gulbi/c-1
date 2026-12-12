@@ -95,7 +95,7 @@ def test_boundary_inclusive_from_config():
     # 평균 120.0 기준으로 칸마다 ±2.0 편차 → inclusive true면 전부 PASS, false면 전부 STEP_FAIL
     def surface(x, y):
         return 122.0 if x < 550 else 118.0     # 앞 두 칸 +2, 뒤 두 칸 -2 → 평균 120
-    cfg = {**CFG, 'judge': {**CFG['judge'], 'tolerance': 2.0}}
+    cfg = {**CFG, 'judge': {**CFG['judge'], 'tolerance': 2.0, 'neighbor_tol_mm': 0}}   # 경계만 시험 (이웃 끔)
     assert {r['status'] for r in run_inspection(FakeRobotIO(WS, surface), cfg)} == {'PASS'}
     cfg = {**CFG, 'judge': {**CFG['judge'], 'tolerance': 2.0, 'boundary_inclusive': False}}
     assert {r['status'] for r in run_inspection(FakeRobotIO(WS, surface), cfg)} == {'STEP_FAIL'}
@@ -120,3 +120,35 @@ def test_contact_z_and_sink_recorded(tmp_path):
     assert summarize(res)['max_sink_mm'] == 0.0
     rows = list(csv.DictReader(open(write_csv(res, str(tmp_path)), encoding='utf-8-sig')))
     assert 'z_contact_points_mm' in rows[0] and 'sink_points_mm' in rows[0]
+
+
+class _SinkRobot(FakeRobotIO):
+    """닿는 순간 Z 는 표면 그대로, 멈춘 뒤 Z 는 sink 만큼 더 낮게 돌려준다."""
+    def __init__(self, ws, surface, sink):
+        super().__init__(ws, surface)
+        self.sink = sink
+
+    def probe_z(self, x, y, z_start, z_limit, orient, p):
+        r = super().probe_z(x, y, z_start, z_limit, orient, p)
+        if r.ok and r.reason == 'contact':
+            r.z_contact, r.z = r.z, r.z - self.sink(x, y)
+        return r
+
+
+def test_judge_uses_contact_z_by_default():
+    surf = make_surface()
+    # 칸마다 눌림량이 다르다 (첫 칸 점만 3 mm 눌림) → 멈춘 뒤 Z 로 판정하면 불합격, 닿는 순간 Z 면 합격
+    first = {}
+
+    def sink(x, y):
+        k = (round(x, 3), round(y, 3))
+        first.setdefault('k', k)
+        return 3.0 if k == first['k'] else 0.2
+    res = run_inspection(_SinkRobot(WS, surf, sink), CFG)
+    assert all(r['status'] == 'PASS' for r in res) and res[0]['height_source'] == 'contact'
+    r0 = res[0]
+    assert r0['z_points_mm'] == r0['z_contact_points_mm'] and r0['sink_points_mm'][0] == 3.0
+    first.clear()
+    cfg = {**CFG, 'judge': {**CFG['judge'], 'height_source': 'settled'}}
+    res2 = run_inspection(_SinkRobot(WS, surf, sink), cfg)
+    assert any(r['status'] == 'STEP_FAIL' for r in res2)

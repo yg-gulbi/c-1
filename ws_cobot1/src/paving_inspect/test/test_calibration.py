@@ -56,3 +56,22 @@ def test_apply_calibration(tmp_path):
     assert apply_calibration(cfg)[0] is False and cfg['judge']['target_z'] == -21.1
     cfg = {'judge': {'target_z': -21.1, 'calibration_file': ''}}
     assert apply_calibration(cfg)[0] is False and cfg['judge']['target_z'] == -21.1
+
+
+def test_measure_points_height_source():
+    from paving_common.robot_io import ProbeResult
+    from paving_inspect.calibration import measure_points
+
+    class R:
+        def __init__(self, zc):
+            self.zc = zc
+
+        def probe_z(self, *a):
+            return ProbeResult(True, -11.55, 'contact', 8.0, self.zc)
+
+    class F:
+        def to_base(self, u, v):
+            return u, v
+    assert measure_points(R(-11.23), F(), [[0, 0]], 20, -50, [0, 180, 0], {}, None, 'contact') == -11.23
+    assert measure_points(R(None), F(), [[0, 0]], 20, -50, [0, 180, 0], {}, None, 'contact') == -11.55
+    assert measure_points(R(-11.23), F(), [[0, 0]], 20, -50, [0, 180, 0], {}) == -11.55

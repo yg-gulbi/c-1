@@ -7,16 +7,20 @@ from datetime import datetime
 from paving_common.geometry import AreaFrame
 from .layout import build_cells, inspect_order
 from .decision import INSTALL_NOT_PLACED, PROBE_TIMEOUT
-from .step_eval import MISSING, PASS, STEP_FAIL, judge_block, reference_z
+from .step_eval import (MISSING, PASS, STEP_FAIL, add_reason, block_tilt, cell_height, fail_reason, is_tilted,
+                        judge_block, neighbor_eval, reference_z)
 
-INSERT_FAIL = 'INSERT_FAIL'   # 두드리다 힘 한계 초과 (시험계획 F12/P04)
+INSERT_FAIL = 'INSERT_FAIL'   # 두드려 넣기 실패: abort_force 초과 또는 max_rounds 해도 불합격 (시험계획 F12/P04)
 
 CSV_FIELDS = ['time', 'cell_id', 'row', 'col', 'status', 'worst_dev_mm', 'mean_dev_mm',
               'z_points_mm', 'point_states', 'probe_reasons', 'ref_z_mm', 'target_z_mm', 'tolerance_mm',
               'missing_source', 'install_status', 'operator_action', 'accepted', 'note',
-              'z_contact_points_mm', 'sink_points_mm',
+              'z_contact_points_mm', 'sink_points_mm', 'z_settled_points_mm', 'height_source',
+              'tilt_mm', 'fail_reason',
               'repressed', 'repress_rounds', 'repress_taps', 'repress_peak_force_n',
-              'z_before_points_mm', 'z_after_points_mm']
+              'z_before_points_mm', 'z_after_points_mm', 'repress_invalid_probe',
+              'repress_over_force', 'insert_fail_reason', 'repress_detail',
+              'neighbor_max_diff_mm', 'neighbor_detail']
 
 
 class InspectionResults(list):
@@ -52,15 +56,46 @@ def _probe_point(robot, x, y, tz, orient, p, decider, cell_id, point, max_retry,
         return None, '>'.join(chain), choice == 'stop', None
 
 
-def _repress(robot, cell, zs, ref, frame, orient, cfg, res):
+def height_of(z, z_contact, cfg):
+    """판정에 쓸 Z. judge.height_source: contact(기본, 12-12) 면 닿는 순간 Z, 없으면(rest_contact 등) 멈춘 뒤 Z.
+    settled 면 예전처럼 멈추고 settle_s 뒤 Z. (칼라스톤 위에서 측정 힘에 블록이 0.2~1 mm 눌리기 때문)"""
+    if cfg['judge'].get('height_source', 'contact') == 'contact' and z_contact is not None:
+        return z_contact
+    return z
+
+
+def _repress(robot, cell, zs, ref, frame, orient, cfg, res, nb=None):
     """불합격 칸을 톡톡 두드려 넣고 다시 잰다 (repress). res 를 고쳐 쓴다. 평균(ref)은 처음 값 그대로."""
     j, p, t = cfg['judge'], cfg['probe'], cfg.get('tap', {})
     tz, tol, incl = j['target_z'], j['tolerance'], j.get('boundary_inclusive', True)
+    p = {**p, 'rest_below_z': tz - j['missing_below']}
     z_min = cfg.get('calibrate', {}).get('limit_z')
+    jump = t.get('invalid_rise_mm', 1.0)     # 두드린 뒤 이보다 더 높아지면 잘못 잰 것으로 본다
+    tilt_tol = j.get('tilt_tol_mm', 2.0)
+
+    nb = nb or {}
+
+    def neighbor_now(zs_, states_):
+        # 이웃 검사 다시 (같은 ref, 이웃 높이는 최신 값). nb: heights, pos, tol, incl
+        if not nb:
+            return False, None, [], False
+        nb['heights'][cell.cell_id] = cell_height(zs_, states_)
+        return neighbor_eval(cell.cell_id, nb['heights'], nb['pos'], ref, nb['tol'], nb['incl'])
+
+    def fixable(zs_, states_):
+        # 두드려서 고칠 수 있나: 평균보다 tol 넘게 높은 점이 있거나, 기울어졌고 높은 점이 평균보다 위,
+        # 또는 이웃보다 높아서 이웃 검사에 걸림
+        valid = [z for z in zs_ if z is not None]
+        if any(z - ref > tol for z in valid):
+            return True
+        nf, _, _, nhigher = neighbor_now(zs_, states_)
+        if nf and nhigher:
+            return True
+        return is_tilted(block_tilt(zs_, states_), tilt_tol) and bool(valid) and max(valid) > ref
     res.update({'repressed': False, 'repress_rounds': 0, 'repress_taps': 0, 'repress_peak_force_n': 0.0,
+                'repress_over_force': 0, 'insert_fail_reason': None, 'repress_detail': [],
                 'z_before_points_mm': list(res['z_points_mm'])})
-    high = [i for i, z in enumerate(zs) if z is not None and z - ref > tol]
-    if not high:                              # 낮은 쪽만 벗어남 (꺼짐) → 두드려서는 못 고친다
+    if not fixable(zs, res['point_states']):  # 낮은 쪽만 벗어남 (꺼짐) → 두드려서는 못 고친다
         res['note'] = '꺼진 블록은 repress 불가 → replace 필요'
         res['z_after_points_mm'] = list(res['z_points_mm'])
         return
@@ -74,37 +109,66 @@ def _repress(robot, cell, zs, ref, frame, orient, cfg, res):
         tr = robot.tap_down(x, y, zs[i], orient, t, z_min)
         res['repress_rounds'] = rnd
         res['repress_taps'] += tr.taps
+        res['repress_over_force'] += getattr(tr, 'over_force', 0)
         res['repress_peak_force_n'] = round(max(res['repress_peak_force_n'], tr.peak_force), 2)
+        z_prev = [None if z is None else round(z, 3) for z in zs]
+        detail = f'{rnd}회차: {tr.taps}번 침, 최대 {tr.peak_force:.1f} N, 한계 초과 {getattr(tr, "over_force", 0)}번'
         if not tr.ok:
             robot.movel(travel, p['approach_vel'], p['approach_acc'])
-            if tr.reason == 'over_force':
-                res['status'] = INSERT_FAIL
-                res['note'] = f'두드리기 {rnd}회차 힘 한계 초과 ({tr.peak_force:.1f} N > {t.get("max_force_n", 30.0)} N)'
+            res['repress_detail'].append(f'{detail}, 중단 {tr.reason}')
+            if tr.reason == 'abort_force':
+                res['status'], res['insert_fail_reason'] = INSERT_FAIL, 'abort_force'
+                res['note'] = (f'두드리기 {rnd}회차 전체 중단 힘 초과 '
+                               f'({tr.peak_force:.1f} N > {t.get("abort_force_n", 80.0)} N)')
             else:
                 res['note'] = f'두드리기 중단: {tr.reason}'
             break
-        # 다시 측정 (같은 두 점)
-        new = []
-        for uv in cell.points_uv:
+        # 다시 측정 (같은 두 점). 두드리기 전보다 jump 넘게 높아졌으면 한 번 더 재고, 그래도면 무효 → 중단
+        new, bad = [], False
+        for k, uv in enumerate(cell.points_uv):
             px, py = frame.to_base(*uv)
-            r = robot.probe_z(px, py, tz + p['clear_above'], tz - p['search_depth'], orient, p)
-            new.append(r.z if r.ok else None)
+            z_new = None
+            for _ in range(2):
+                r = robot.probe_z(px, py, tz + p['clear_above'], tz - p['search_depth'], orient, p)
+                z_new = height_of(r.z, getattr(r, 'z_contact', None), cfg) if r.ok else None
+                if z_new is None or zs[k] is None or z_new <= zs[k] + jump:
+                    break
+            if z_new is not None and zs[k] is not None and z_new > zs[k] + jump:
+                bad = True
+                res['note'] = (f'두드리기 {rnd}회차 뒤 {k}번 점이 {z_new:.2f} 로 전({zs[k]:.2f})보다 '
+                               f'{z_new - zs[k]:.2f} mm 높게 재짐 → 측정 무효, 두드리기 중단')
+                break
+            new.append(z_new)
         robot.movel(travel, p['approach_vel'], p['approach_acc'])
+        if bad:
+            res['repress_detail'].append(f'{detail}, 재측정 무효')
+            res['repress_invalid_probe'] = True       # 상태·높이는 두드리기 전 유효값(STEP_FAIL) 그대로
+            break
         zs = new
-        status, worst, mean, states = judge_block(zs, ref, tol, j['missing_below'], tz, incl)
+        status, worst, mean, states = judge_block(zs, ref, tol, j['missing_below'], tz, incl, tilt_tol)
+        tilt = block_tilt(zs, states)
+        reason = fail_reason(states, tilt, tilt_tol) if status == STEP_FAIL else None
+        nf, nmax, ndet, _ = neighbor_now(zs, states)
+        if nf and status in (PASS, STEP_FAIL):
+            status, reason = STEP_FAIL, add_reason(reason, 'neighbor')
         res.update({'status': status, 'point_states': states,
+                    'tilt_mm': None if tilt is None else round(tilt, 3),
+                    'fail_reason': reason,
+                    'neighbor_max_diff_mm': None if nmax is None else round(nmax, 3), 'neighbor_detail': ndet,
                     'worst_dev_mm': None if worst is None else round(worst, 3),
                     'mean_dev_mm': None if mean is None else round(mean, 3),
                     'z_points_mm': [None if z is None else round(z, 3) for z in zs]})
+        res['repress_detail'].append(f'{detail}, 높이 {z_prev} → {res["z_points_mm"]}, {status}')
         if status == PASS:
             res['repressed'] = True
             res['note'] = f'두드려 넣기 {rnd}회차에 합격'
             break
-        if status != STEP_FAIL or not any(z is not None and z - ref > tol for z in zs):
+        if status != STEP_FAIL or not fixable(zs, states):
             res['note'] = f'두드리기 {rnd}회차 뒤 {status} (더 두드려도 못 고침)'
             break
     else:
-        res['note'] = f'두드려 넣기 {res["repress_rounds"]}회차까지 해도 불합격'
+        res['status'], res['insert_fail_reason'] = INSERT_FAIL, 'no_improve'
+        res['note'] = f'두드려 넣기 {res["repress_rounds"]}회차까지 해도 불합격 → INSERT_FAIL'
     res['z_after_points_mm'] = list(res['z_points_mm'])
 
 
@@ -121,6 +185,7 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
     max_retry = int(cfg.get('decision', {}).get('max_probe_retry', 2))
     install_status = install_status or {}
     tz = j['target_z']
+    p = {**p, 'rest_below_z': tz - j['missing_below']}   # 이보다 위에서 힘 없이 끝나면 early_stop (측정 실패)
     size = cfg['area'].get('size_uv')
     cells = inspect_order(build_cells(cfg['layout'], tuple(size) if size else None), cfg['layout']['cols'])
     if cell_ids is not None:
@@ -129,7 +194,7 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
 
     # 1) 모든 칸 측정 (판정은 전체 평균이 나온 뒤에 한다)
     measured = []
-    z_contact = {}                            # 칸 → 감지 순간 Z 목록 (기록용, 판정에는 안 씀)
+    z_contact, settled = {}, {}               # 칸 → 감지 순간 Z / 멈춘 뒤 Z 목록 (판정 Z 는 judge.height_source 로 고름)
     for cell in cells:
         if should_stop():
             out.stopped, out.stop_reason = True, 'shutdown'
@@ -141,12 +206,13 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
             continue
         cx, cy = frame.to_base(*cell.center_uv)
         robot.movel([cx, cy, tz + p['travel_z_above'], *orient], p['approach_vel'], p['approach_acc'])
-        zs, reasons, stop, zc = [], [], False, []
+        zs, reasons, stop, zc, zz = [], [], False, [], []
         for i, uv in enumerate(cell.points_uv):
             x, y = frame.to_base(*uv)
             z, why, stop, z_hit = _probe_point(robot, x, y, tz, orient, p, decider, cell.cell_id, i, max_retry,
                                         p.get('below_limit_as_missing', True))
-            zs.append(z)
+            zs.append(height_of(z, z_hit, cfg))
+            zz.append(z)
             zc.append(z_hit)
             reasons.append(why)
             if stop:
@@ -160,13 +226,16 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
             on_measured(cell.cell_id, zs)
         measured.append((cell, zs, reasons, datetime.now().isoformat(timespec='milliseconds')))
         z_contact[cell.cell_id] = zc
+        settled[cell.cell_id] = zz
 
     # 2) 기준 Z = 유효한 측정점 평균 (judge.reference: fixed 이면 target_z). 설치 안 된 칸은 빠진다
+    tilt_tol = j.get('tilt_tol_mm', 2.0)
     ref = reference_z([z for _, zs, _, _ in measured if zs for z in zs], tz, j['missing_below'],
                       j.get('reference', 'mean'))
 
     # 3) 칸별 판정 → STEP_FAIL이면 작업자 선택 → 발행
     asking = decider is not None and not out.stopped   # 측정 중 중단했으면 더 묻지 않는다
+    judged = []
     for cell, zs, reasons, t in measured:
         ist = install_status.get(cell.cell_id)
         if zs is None:
@@ -174,25 +243,52 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
             zs, src = [None] * len(cell.points_uv), 'install'
         else:
             status, worst, mean, states = judge_block(zs, ref, j['tolerance'], j['missing_below'], tz,
-                                                      j.get('boundary_inclusive', True))
+                                                      j.get('boundary_inclusive', True), tilt_tol)
             src = 'probe' if status == MISSING else None
+        tilt = block_tilt(zs, states)
         res = {
             'time': t,
             'cell_id': cell.cell_id, 'row': cell.row, 'col': cell.col, 'status': status,
             'worst_dev_mm': None if worst is None else round(worst, 3),
             'mean_dev_mm': None if mean is None else round(mean, 3),
             'z_points_mm': [None if z is None else round(z, 3) for z in zs],
+            'tilt_mm': None if tilt is None else round(tilt, 3),
+            'fail_reason': fail_reason(states, tilt, tilt_tol) if status == STEP_FAIL else None,
             'point_states': states, 'probe_reasons': reasons,
             'z_contact_points_mm': [None if z is None else round(z, 3) for z in z_contact.get(cell.cell_id, [None] * len(zs))],
             'sink_points_mm': [None if (a is None or b is None) else round(a - b, 3)
-                               for a, b in zip(z_contact.get(cell.cell_id, [None] * len(zs)), zs)],
+                               for a, b in zip(z_contact.get(cell.cell_id, [None] * len(zs)),
+                                               settled.get(cell.cell_id, [None] * len(zs)))],
+            'z_settled_points_mm': [None if z is None else round(z, 3)
+                                    for z in settled.get(cell.cell_id, [None] * len(zs))],
+            'height_source': j.get('height_source', 'contact'),
             'ref_z_mm': None if ref is None else round(ref, 3),
             'target_z_mm': tz, 'tolerance_mm': j['tolerance'],
             'missing_source': src, 'install_status': ist,
             'operator_action': None, 'accepted': False, 'note': None,
             'repressed': False, 'repress_rounds': 0, 'repress_taps': 0, 'repress_peak_force_n': None,
-            'z_before_points_mm': None, 'z_after_points_mm': None,
+            'z_before_points_mm': None, 'z_after_points_mm': None, 'repress_invalid_probe': False,
+            'repress_over_force': 0, 'insert_fail_reason': None, 'repress_detail': [],
+            'neighbor_max_diff_mm': None, 'neighbor_detail': [],
         }
+        judged.append((cell, zs, states, res))
+
+    # 3-1) 이웃 칸 높이차 (judge.neighbor_tol_mm, 0/None 이면 끔). 위치(pr, pc) 기준 상하좌우, 이번에 잰 칸끼리만
+    ntol = j.get('neighbor_tol_mm', 2.0)
+    nb = {'heights': {c.cell_id: cell_height(z, s) for c, z, s, _ in judged},
+          'pos': {c.cell_id: (c.pr, c.pc) for c, _, _, _ in judged},
+          'tol': ntol, 'incl': j.get('boundary_inclusive', True)}
+    for cell, zs, states, res in judged:
+        nf, nmax, ndet, nhigher = neighbor_eval(cell.cell_id, nb['heights'], nb['pos'], ref, ntol, nb['incl'])
+        res['neighbor_max_diff_mm'] = None if nmax is None else round(nmax, 3)
+        res['neighbor_detail'] = ndet
+        if nf and res['status'] in (PASS, STEP_FAIL):
+            res['status'] = STEP_FAIL
+            res['fail_reason'] = add_reason(res['fail_reason'], 'neighbor')
+
+    # 3-2) STEP_FAIL 이면 작업자 선택 → 발행
+    for cell, zs, states, res in judged:
+        status = res['status']
         if status == STEP_FAIL and asking:
             choice = decider.decide(STEP_FAIL, cell.cell_id)
             if choice == 'stop':
@@ -203,7 +299,7 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
             else:
                 res['operator_action'] = choice
                 if choice == 'repress':
-                    _repress(robot, cell, zs, ref, frame, orient, cfg, res)
+                    _repress(robot, cell, zs, ref, frame, orient, cfg, res, nb)
                 elif choice == 'replace':
                     res['note'] = '빼고 다시 설치 요청 (설치 쪽 처리 필요)'
                 elif choice == 'accept':

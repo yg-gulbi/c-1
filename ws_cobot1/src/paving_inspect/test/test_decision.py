@@ -139,7 +139,7 @@ def test_step_fail_accept_and_repress_recorded(tmp_path):
     by = {r['cell_id']: r for r in res}
     assert by[2]['status'] == 'STEP_FAIL' and by[2]['operator_action'] == 'accept' and by[2]['accepted'] is True
     # 가짜 표면은 두드려도 안 내려감 → 3회차까지 하고 불합격 유지
-    assert by[6]['status'] == 'STEP_FAIL' and by[6]['operator_action'] == 'repress' and by[6]['accepted'] is False
+    assert by[6]['status'] == 'INSERT_FAIL' and by[6]['operator_action'] == 'repress' and by[6]['accepted'] is False
     assert by[6]['repress_rounds'] == 3 and by[6]['repress_taps'] == 15 and '3회차' in by[6]['note']
     s = summarize(res)
     assert s['operator_actions'] == {'accept': 1, 'repress': 1}
