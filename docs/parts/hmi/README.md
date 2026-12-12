@@ -29,6 +29,18 @@ Doosan 서비스·토픽(`/dsr01/...`)을 쓰는 기능(안전 감시, E08, E09)
 
 `ws_dsr/src/rokey/rokey/block_place_stock.py`가 `paving_task_sim` 대신 실물 작업 노드로 HMI에 붙습니다. 연결 코드는 `ws_dsr/src/rokey/rokey/hmi_link.py`입니다. 이 코드는 DSR 노드와 다른 노드를 별도 스레드에서 돌려 `/paving/status`를 10 Hz로 보내고, `/paving/cmd`를 받습니다.
 
+HMI와 작업 노드를 한 번에 띄우기 (`ws_dsr/src/rokey/launch/block_place_hmi.launch.py`):
+
+```bash
+cd ~/ws_cobot_pjt/c-1/ws_cobot1 && colcon build --packages-select paving_hmi   # 처음 한 번
+cd ~/ws_cobot_pjt/c-1/ws_dsr && colcon build --packages-select rokey
+source ~/ws_cobot_pjt/c-1/ws_dsr/install/setup.bash && source ~/ws_cobot_pjt/c-1/ws_cobot1/install/setup.bash
+ros2 launch rokey block_place_hmi.launch.py                    # bringup은 따로 켜 둔 상태
+ros2 launch rokey block_place_hmi.launch.py bringup:=true      # bringup(real)까지 같이, 작업 노드는 15초 뒤
+```
+
+따로 띄우기:
+
 ```bash
 ros2 run rokey block_place_stock --ros-args -p wait_hmi:=true   # HMI [시작]을 누르면 시작
 ros2 run rokey block_place_stock                                 # 바로 시작, 진행 상황만 HMI에 표시
