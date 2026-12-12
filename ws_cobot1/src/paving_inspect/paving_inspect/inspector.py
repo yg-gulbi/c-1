@@ -173,12 +173,13 @@ def _repress(robot, cell, zs, ref, frame, orient, cfg, res, nb=None):
 
 
 def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda: False, on_measured=None,
-                   decider=None, install_status=None):
+                   decider=None, install_status=None, on_cell_start=None):
     """cell_ids가 None이면 전체 칸. 결과 목록(InspectionResults)을 돌려준다.
     판정 기준은 측정한 칸들의 측정점 평균이라, 판정(on_result)은 모든 칸을 잰 뒤에 나온다.
     on_measured(cell_id, zs)는 칸을 잴 때마다 불린다(진행 표시용).
     decider: 작업자 선택 (decision.Decider). None이면 묻지 않는다(기존 동작).
-    install_status: {cell_id: 'PLACED'|'FAILED'|'SKIPPED'}. FAILED/SKIPPED 칸은 재지 않고 MISSING(install)."""
+    install_status: {cell_id: 'PLACED'|'FAILED'|'SKIPPED'}. FAILED/SKIPPED 칸은 재지 않고 MISSING(install).
+    on_cell_start(cell_id): 칸을 재기 시작할 때 (HMI current 표시용)."""
     frame = AreaFrame(tuple(cfg['area']['origin_xy']), tuple(cfg['area']['x_axis_point_xy']))
     orient = list(cfg['area']['tool_orient'])
     j, p = cfg['judge'], cfg['probe']
@@ -204,6 +205,8 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
             measured.append((cell, None, [f'install_{ist}'] * len(cell.points_uv),
                              datetime.now().isoformat(timespec='milliseconds')))
             continue
+        if on_cell_start:
+            on_cell_start(cell.cell_id)
         cx, cy = frame.to_base(*cell.center_uv)
         robot.movel([cx, cy, tz + p['travel_z_above'], *orient], p['approach_vel'], p['approach_acc'])
         zs, reasons, stop, zc, zz = [], [], False, [], []
@@ -290,7 +293,8 @@ def run_inspection(robot, cfg, cell_ids=None, on_result=None, should_stop=lambda
     for cell, zs, states, res in judged:
         status = res['status']
         if status == STEP_FAIL and asking:
-            choice = decider.decide(STEP_FAIL, cell.cell_id)
+            choice = decider.decide(STEP_FAIL, cell.cell_id, info={
+                'value': res['worst_dev_mm'], 'limit': j['tolerance'], 'reason': res.get('fail_reason')})
             if choice == 'stop':
                 asking = False
                 out.stopped = True

@@ -13,7 +13,9 @@
 | `calibration.py` | 기준 측정 결과(윗면·바닥·두께) 계산, 저장·불러오기 | 아니요 |
 | `decision.py` | 작업자 선택(터미널·자동), 질문·답·설치 결과 메시지 형식 | 아니요 |
 | `inspector.py` | 검사 순서 실행(줄마다 방향 교대), 요약, CSV 기록 | 아니요 |
-| `inspect_node.py` | ROS2 노드, `/paving/inspect/result` (String, JSON) 발행 | 예 |
+| `topics.py` | 토픽 이름 상수 (HMI 연동 이름은 여기 한 곳) | 아니요 |
+| `hmi_state.py` | HMI로 보내는 상태 JSON(`/paving/inspect_result`), 요청·답 해석, 칸 번호 → HMI 위치 인덱스 | 아니요 |
+| `inspect_node.py` | ROS2 노드: 요청 대기(기본) 또는 한 번 실행(`once:=true`) | 예 |
 
 ## 칸 번호 (`layout.numbering: ui`, HMI와 같음)
 HMI(`paving_hmi/protocol.py` `install_order`)의 설치 순서 번호를 그대로 씁니다. 로봇에서 가장 먼 줄(Y가 큰 쪽)이 r=0이고, 줄마다 지그재그, 줄 안의 첫 칸(c=0)은 로봇 쪽입니다. 위에서 본 그림(로봇은 아래, +X가 위, +Y가 왼쪽):
@@ -41,14 +43,34 @@ X≈400     │   1  │   8  │   9  │   ← 로봇 쪽 (벽 W03)
 - 판정은 모든 칸을 잰 뒤에 나옵니다. 칸마다 `{"type": "measured"}`가 먼저 발행되고, 끝나면 `{"type": "cell"}`, `{"type": "summary"}`(ref_z_mm 포함)가 나옵니다. `cells`로 일부 칸만 재면 그 칸들의 평균이 기준이 됩니다.
 - 칸: 두 점 모두 합격이면 PASS, 둘 다 젠가 없음이면 MISSING, 하나라도 측정 실패면 PROBE_TIMEOUT, 나머지는 STEP_FAIL(기울어짐 포함).
 
-## 작업자 선택·설치 결과 인터페이스
+## HMI 연동 (12-12, 재고 노드 `paving_stock`과 같은 방식)
+자세한 형식과 HMI 쪽에 합의할 것은 [HMI_INTERFACE.md](HMI_INTERFACE.md)에 있습니다. 모두 `std_msgs/String`(JSON)입니다.
+
+| 토픽 | 방향 | 내용 |
+| --- | --- | --- |
+| `/paving/inspect_request` | 구독 | 검사 요청 `{"cells": [9,10,11,12], "tol": 1.5}` (둘 다 생략 가능: 전체 칸, yaml 허용치). 검사 중 온 요청은 무시 |
+| `/paving/inspect_result` | 발행 | 상태 전체(`state`, `current`, `dz`, `judge`, `status`, `reasons`, `ask` ...). TRANSIENT_LOCAL depth 1, 칸 측정·판정마다 + 1초마다 |
+| `/paving/inspect_decision` | 구독 | 작업자 답 `{"id": ask id, "cell": 9, "choice": "repress"}` |
+| `/paving/install_result` | 구독 | 설치 결과 `{"cell_id": 3, "status": "PLACED"}` (예전 `/paving/install/result`도 받음) |
+
+- 노드 파라미터 `once`(기본 false): false면 홈 이동·그리퍼 닫기 뒤 요청을 기다리고, 답은 HMI로 받습니다. true면 예전처럼 `cells`로 한 번 실행하고 끝나며, 답은 `decision.source`(기본 terminal)로 받습니다.
+- 예전 칸별 이벤트(`/paving/inspect/result`의 `measured`, `cell`, `need_decision`, `summary`)도 기록용으로 계속 발행합니다. 예전 답 `/paving/cmd` `inspect_decision`도 받지만 deprecated입니다.
+
+```bash
+ros2 run paving_inspect inspect_node                                   # 요청 대기
+ros2 topic pub --once /paving/inspect_request std_msgs/String "{data: '{\"cells\": [9, 10, 11, 12]}'}"
+ros2 topic echo /paving/inspect_result
+ros2 topic pub --once /paving/inspect_decision std_msgs/String "{data: '{\"id\": 1, \"cell\": 9, \"choice\": \"repress\"}'}"
+```
+
+## 작업자 선택·설치 결과 (예전 형식, 기록·호환용)
 모두 `std_msgs/String`(JSON)입니다. 불합격 선택지 이름은 HMI(`paving_hmi` STEP_FAIL 알람)와 같은 `repress` / `replace` / `accept`입니다.
 
 | 토픽 | 방향 | 내용 |
 | --- | --- | --- |
 | `/paving/inspect/result` | 발행 | `measured`, `cell`, `summary`, 그리고 선택이 필요할 때 `need_decision` |
-| `/paving/cmd` | 구독 | 작업자 답 `inspect_decision` (`decision.source: topic`일 때) |
-| `/paving/install/result` | 구독 | 설치 결과. 검사 시작 전 1초 동안 받은 값을 씁니다 |
+| `/paving/cmd` | 구독 | 작업자 답 `inspect_decision` (deprecated, `/paving/inspect_decision`과 같이 받음) |
+| `/paving/install/result` | 구독 | 설치 결과 (deprecated 이름, `/paving/install_result`와 같이 받음). `once:=true`면 검사 시작 전 1초 동안 받은 값, 요청 대기면 요청 때까지 받은 값을 씁니다 |
 
 ```json
 {"type": "need_decision", "alarm": "STEP_FAIL", "cell_id": 3, "options": ["repress", "replace", "accept", "stop"]}
@@ -70,11 +92,10 @@ X≈400     │   1  │   8  │   9  │   ← 로봇 쪽 (벽 W03)
 - 판정 Z(12-12): `judge.height_source: contact`(기본)면 힘이 `contact_n`을 넘은 순간 Z로 판정합니다. 칼라스톤 위에서는 측정 힘에 블록이 0.2~1 mm 눌려서, 멈춘 뒤 Z는 칸마다 눌림량이 달라 판정이 흔들리기 때문입니다. `settled`면 예전처럼 멈춘 뒤 Z입니다. `z_points_mm`는 판정에 쓴 Z, `z_settled_points_mm`는 멈춘 뒤 Z입니다.
 - 결과·CSV의 `z_contact_points_mm`는 힘이 `contact_n`을 넘은 순간(멈추기 전) 읽은 Z, `sink_points_mm` = z_contact − z(멈추고 0.3 s 뒤 Z)입니다. 블록이 눌려 내려간 양을 보려는 기록입니다. summary의 `max_sink_mm`는 그 최댓값입니다.
 - 결과·CSV에 `missing_source`, `install_status`, `operator_action`, `accepted`, `note` 열이 있고, summary에 `stopped`, `stop_reason`, `operator_actions`(선택별 칸 수), `operator_action_cells`, `missing_install`이 있습니다.
-- 답을 받는 방법은 `decision.source` 또는 실행 파라미터 `decision_source`로 정합니다: `terminal`(터미널에서 번호 입력, 기본) / `topic`(/paving/cmd 대기, `timeout_s` 0이면 무한 대기, 넘으면 `on_timeout`) / `auto`(`auto_choices`).
+- 답을 받는 방법은 실행 파라미터 `decision_source`로 정합니다: `hmi`(요청 대기 기본, `/paving/inspect_decision` 대기, `topic`도 같은 뜻, `timeout_s` 0이면 무한 대기, 넘으면 `on_timeout`) / `terminal`(터미널에서 번호 입력, `once:=true` 기본) / `auto`(`auto_choices`).
 
 ```bash
-ros2 run paving_inspect inspect_node --ros-args -p decision_source:=topic
-ros2 topic pub --once /paving/cmd std_msgs/String "{data: '{\"cmd\": \"inspect_decision\", \"cell_id\": 3, \"alarm\": \"STEP_FAIL\", \"choice\": \"pass\"}'}"
+ros2 run paving_inspect inspect_node --ros-args -p once:=true -p cells:="[9,10,11,12]"   # 터미널 선택
 ```
 
 ## 처음 실행 순서
@@ -85,13 +106,13 @@ ros2 topic pub --once /paving/cmd std_msgs/String "{data: '{\"cmd\": \"inspect_d
    2. 터미널에 `기준 젠가를 빼고 Enter (건너뛰려면 s)`가 나오면 젠가를 빼고 Enter를 누릅니다. 같은 자리에서 바닥 Z(floor_z)를 재고(최저 `calibrate.floor_limit_z`), 두께 = top_z − floor_z를 계산합니다. 두께가 `layout.block.thickness`와 1 mm 넘게 다르면 경고합니다.
    3. 결과(time, top_z, floor_z, thickness, points_uv, tcp_name)를 `calibrate.save_path`(기본 `~/c1_logs/inspect/calibration.yaml`)에 저장합니다. 윗면이나 바닥 측정이 실패하면 저장하지 않습니다.
    4. 검사에 쓰려면 `judge.calibration_file`에 저장 경로를 넣습니다. 검사 시작 때 그 파일의 top_z로 `judge.target_z`를 덮어쓰고 로그에 남깁니다. 파일을 못 읽으면 경고하고 설정의 target_z를 씁니다. 비워 두면(`""`) 설정의 target_z를 그대로 씁니다.
-4. 먼저 `cells:="[1]"`로 한 칸만 검사해 보고, 전체를 실행합니다.
+4. 먼저 `once:=true -p cells:="[1]"`로 한 칸만 검사해 보고, 전체를 실행합니다.
 
 ```bash
 colcon build --packages-select paving_common paving_inspect
 ros2 run paving_inspect inspect_node --ros-args -p mode:=calibrate
-ros2 run paving_inspect inspect_node --ros-args -p cells:="[1]"
-ros2 run paving_inspect inspect_node
+ros2 run paving_inspect inspect_node --ros-args -p once:=true -p cells:="[1]"
+ros2 run paving_inspect inspect_node --ros-args -p once:=true
 ```
 
 ## 단위시험 (로봇 없이)

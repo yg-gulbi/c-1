@@ -1,12 +1,14 @@
 """검사 중 작업자 선택 (SR-F12, F13 후속 처리). ROS에 의존하지 않는 부분.
 
+HMI 연동 (12-12): 질문은 /paving/inspect_result 의 "ask", 답은 /paving/inspect_decision (hmi_state.py, topics.py).
+아래 예전 형식도 당분간 같이 쓴다.
 질문 (inspect_node 가 /paving/inspect/result 에 발행):
   {"type": "need_decision", "alarm": "STEP_FAIL", "cell_id": 3, "options": ["repress", "replace", "accept", "stop"]}
   {"type": "need_decision", "alarm": "PROBE_TIMEOUT", "cell_id": 3, "point": 0, "options": ["retry", "skip", "stop"]}
-답 (/paving/cmd):
+답 (/paving/cmd, deprecated → /paving/inspect_decision):
   {"cmd": "inspect_decision", "cell_id": 3, "alarm": "STEP_FAIL", "choice": "repress"}
 선택지 이름은 HMI(paving_hmi task_sim STEP_FAIL 알람)와 같다: repress / replace / accept.
-설치 결과 (/paving/install/result):
+설치 결과 (/paving/install_result, 예전 /paving/install/result 도 받음):
   {"cell_id": 3, "status": "PLACED" | "FAILED" | "SKIPPED"}
 
 TopicDecider(토픽으로 답을 기다림)는 rclpy가 필요해서 inspect_node.py 에 있다.
@@ -75,15 +77,22 @@ def parse_install_result(data):
 class Decider:
     """ask(alarm, cell_id, options, point=None) → choice. on_question(dict)이 있으면 묻기 전에 부른다."""
     on_question = None
+    on_answer = None          # on_answer(question, choice): 답이 정해진 뒤 (HMI ask 지우기용)
 
     def ask(self, alarm, cell_id, options, point=None):
         raise NotImplementedError
 
-    def decide(self, alarm, cell_id, point=None):
+    def decide(self, alarm, cell_id, point=None, info=None):
+        """info: 질문에 덧붙일 값 (STEP_FAIL: value 편차, limit 허용, reason 사유). HMI ask 로 나간다."""
         q = make_question(alarm, cell_id, point)
+        if info:
+            q.update({k: v for k, v in info.items() if k not in q})
         if self.on_question:
             self.on_question(q)
-        return safe_choice(self.ask(alarm, cell_id, q['options'], point), alarm)
+        choice = safe_choice(self.ask(alarm, cell_id, q['options'], point), alarm)
+        if self.on_answer:
+            self.on_answer(q, choice)
+        return choice
 
 
 class AutoDecider(Decider):
@@ -132,6 +141,6 @@ def make_decider(dcfg, source=None):
         return AutoDecider(dcfg.get('auto_choices', {STEP_FAIL: 'accept', PROBE_TIMEOUT: 'skip'}))
     if src == 'terminal':
         return TerminalDecider(dcfg.get('on_timeout', 'stop'))
-    if src == 'topic':
+    if src in ('topic', 'hmi'):
         return None
-    raise ValueError(f'decision.source 는 terminal | topic | auto 중 하나여야 합니다: {src}')
+    raise ValueError(f'decision.source 는 hmi | terminal | topic | auto 중 하나여야 합니다: {src}')

@@ -76,9 +76,10 @@ calibrate:                        # calibrate 모드 (SR-F02): ① 기준 젠가
   floor_limit_z: -50.0            # 바닥 측정 최저 높이 (실측 바닥 -35.0 아래, z_range 하한 -55 위)
   save_path: "~/c1_logs/inspect/calibration.yaml"   # 보정 결과 저장 파일 (judge.calibration_file 에 넣어 사용)
 
-decision:                         # 작업자 선택 (불합격·측정 실패 뒤). 질문은 /paving/inspect/result need_decision
-  source: terminal                # terminal | topic | auto  (실행 파라미터 decision_source 로 덮어쓰기)
-                                  # terminal: 터미널에서 번호 입력 / topic: /paving/cmd inspect_decision 답 대기 / auto: auto_choices
+decision:                         # 작업자 선택 (불합격·측정 실패 뒤). 질문은 /paving/inspect_result 의 ask
+  source: terminal                # once:=true 실행일 때만 씀. 요청 대기(once:=false, 기본)는 hmi
+                                  # hmi: /paving/inspect_decision 답 대기 (topic 도 같은 뜻) / terminal: 번호 입력 / auto: auto_choices
+                                  # 실행 파라미터 decision_source 로 덮어쓰기
   timeout_s: 0                    # 0 = 무한 대기. topic 응답 제한 시간(s)
   on_timeout: stop                # 응답 시간 초과·입력 끊김 때 고를 값
   auto_choices: {STEP_FAIL: accept, PROBE_TIMEOUT: skip}
