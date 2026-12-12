@@ -73,7 +73,7 @@ PROBE_MIN_Z = SLOT_BASE_Z - 0.4 * BLOCK_H       # 바닥판보다 이만큼 더 
 PLACE_Z = -45.42                                    # 놓는 높이 (1~3줄)
 
 # 1줄 X (한 줄 안에서는 X 통일). 2, 3줄 = ROW1_X + ROW_DX * (줄-1)
-ROW1_X = 409.00
+ROW1_X = 415.00
 # 줄마다 같은 Y와 SHIFT_DY: (Y, SHIFT_DY). SHIFT_DY None 이면 +Y 밀기 안 함
 ROW1 = [
     (175.14, 40.0),     # 1번 (block_place.py)
@@ -81,7 +81,7 @@ ROW1 = [
     (124.32, None),     # 3번 (block_place_3.py, X만 밀기)
 ]
 NUM_ROWS = 3
-ROW_DX = 75.0
+ROW_DX = 80.0
 
 # ---------- 4줄 (block_place_only.py 기준) ----------
 DO_ROW4 = True
