@@ -29,6 +29,12 @@ setup(
             'simple_move = rokey.move:main',
             'simple_input = rokey.simple_input:main',
             'moveit_demo = rokey.moveit_py_demo:main',
+            'block_place = rokey.block_place:main',
+            'block_place_only = rokey.block_place_only:main',
+            'block_place_2 = rokey.block_place_2:main',
+            'block_place_3 = rokey.block_place_3:main',
+            'block_place_rows = rokey.block_place_rows:main',
+            'block_place_stock = rokey.block_place_stock:main',
         ],
     },
 )

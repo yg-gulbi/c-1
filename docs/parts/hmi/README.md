@@ -25,7 +25,58 @@ ros2 run paving_hmi paving_db_logger     # SQLite 기록
 
 Doosan 서비스·토픽(`/dsr01/...`)을 쓰는 기능(안전 감시, E08, E09)은 `ws_dsr`의 `dsr_msgs2`가 필요합니다.
 
-## 구성
+## 실물 작업 노드 연동 (1단계, 2026-12-12)
+
+`ws_dsr/src/rokey/rokey/block_place_stock.py`가 `paving_task_sim` 대신 실물 작업 노드로 HMI에 붙습니다. 연결 코드는 `ws_dsr/src/rokey/rokey/hmi_link.py`입니다. 이 코드는 DSR 노드와 다른 노드를 별도 스레드에서 돌려 `/paving/status`를 10 Hz로 보내고, `/paving/cmd`를 받습니다.
+
+HMI와 작업 노드를 한 번에 띄우기 (`ws_dsr/src/rokey/launch/block_place_hmi.launch.py`):
+
+```bash
+cd ~/ws_cobot_pjt/c-1/ws_cobot1 && colcon build --packages-select paving_hmi   # 처음 한 번
+cd ~/ws_cobot_pjt/c-1/ws_dsr && colcon build --packages-select rokey
+source ~/ws_cobot_pjt/c-1/ws_dsr/install/setup.bash && source ~/ws_cobot_pjt/c-1/ws_cobot1/install/setup.bash
+ros2 launch rokey block_place_hmi.launch.py                    # bringup은 따로 켜 둔 상태, 관제 웹(8000)도 같이
+ros2 launch rokey block_place_hmi.launch.py bringup:=true      # bringup(real)까지 같이, 작업 노드는 15초 뒤
+```
+
+따로 띄우기:
+
+```bash
+ros2 run rokey block_place_stock --ros-args -p wait_hmi:=true   # HMI [시작]을 누르면 시작
+ros2 run rokey block_place_stock                                 # 바로 시작, 진행 상황만 HMI에 표시
+ros2 run rokey block_place_stock --ros-args -p hmi:=false        # HMI 연결 끔
+```
+
+`paving_task_sim`과 같이 켜지 마세요. 둘 다 `/paving/status`를 보냅니다.
+
+| 항목 | 1단계 동작 |
+| --- | --- |
+| 계획·기준 측정 | 고정값을 미리 채움: 4줄 x 3칸 12개, 바닥 Z = `PLACE_Z`, 블록 두께 = `BLOCK_H`. 다른 계획은 받지 않고 안내만 함 |
+| ① 적재대 확인 | 실제 누름 측정 결과(칸별 개수, 높이, 측정 실패)를 2 x 2 기둥 그림에 표시 |
+| ② 평탄화, ④ 단차 검사 | 로봇 노드에 아직 없어서 건너뜀으로 표시 |
+| ③ 블록 설치 | 칸 진행(집기, 이동, 내려놓기, 누르기), 잡은 뒤 적재대 개수 차감, 측정·놓기·밀기 반력과 정지선 |
+| 일시정지·재개 | 다음 이동 전에 멈추고 기다림 |
+| 정지 | 다음 이동 전에 작업을 끝냄 |
+| 비상정지 | `move_stop`(빠른 정지)를 보내고 작업을 끝냄. 실제 비상정지는 TP 버튼 |
+| 안전 감시 정지, 두산 오류 | 알람으로 띄우고 작업을 끝냄 (재시도 없음) |
+| 적재대 빔 | E02 `NO_STOCK` 알람. 블록을 채우고 [정지] -> [시작]하면 적재대를 다시 재고 이어서 함 |
+| 이어서 하기 (F14 1단계) | 정지·알람·비상정지(해제 후) 뒤에도 노드가 살아 있음. [시작]을 다시 누르면 아래 순서로 이어서 함 |
+| 아직 안 받음 | 노드를 껐다 켠 뒤 이어서 하기(파일 저장, 2단계), 재시도·건너뛰기, 수동 조작(홈·그리퍼), 속도 슬라이더, HMI 연결 신호(E14) |
+
+### 이어서 하기 순서
+
+1. 멈춘 자리에서 Z만 먼저 `TRAVEL_Z`까지 올라감
+2. 멈춘 칸 처리
+   - 집기 전(그리퍼가 비어 있음): 그 칸을 대기로 되돌리고 3번에서 다시 집음
+   - 블록을 들고 있음(오므린 뒤 ~ 벌리기 전): 집기를 건너뛰고 그 블록부터 놓고 밀기
+   - 놓은 뒤(밀기 전·중): 밀기만 다시 함 (벽에 닿으면 멈추므로 두 번 밀어도 됨)
+3. 적재대 4칸을 다시 잼. 멈춘 사이에 블록을 채웠을 수 있어서 최대 높이(3층) 위에서 측정을 시작함
+4. 끝나지 않은 칸만 순서대로 놓음
+
+정지했을 때 HMI 안내와 로그에 "n번 칸 블록 들고 있음"처럼 멈춘 상태가 나옵니다. **들고 있는 블록을 손으로 빼면 안 됩니다.** 로봇은 아직 들고 있다고 생각하고 빈 그리퍼로 놓기를 합니다. 빼야 하면 노드를 다시 실행하세요.
+
+로봇 없이 가짜 DSR 모듈로 확인함 (2026-12-12): 블록을 든 채 정지, 밀기 중 정지, 비상정지 -> 해제 -> 시작, 일시정지·재개. 모두 12칸을 한 번씩만 놓고 끝남. 실기 확인은 아직.
+
 
 `ws_cobot1/src/paving_hmi/paving_hmi/`의 ROS 2 패키지와 저장소 루트의 `backend/`·`frontend/`로 나뉩니다.
 
